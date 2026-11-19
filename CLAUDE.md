@@ -1,0 +1,12 @@
+# 會議錄音工具 — 開發備忘
+
+- 使用者介面、訊息、註解一律用繁體中文。
+- 執行：`.\.venv\Scripts\pythonw.exe app.py`；打包：`powershell -ExecutionPolicy Bypass -File build.ps1`。
+- 安裝版自我檢查：`dist\MeetingRecorder\MeetingRecorder.exe --selftest <輸出檔>`（錄 3 秒→轉逐字稿→關鍵畫面→另存片段→剪輯）。
+- `recordings/`、`models/`、`config.json`、`prompt.txt` 是使用者資料，**不可提交、不可修改**；測試請複製到暫存資料夾。
+- 安裝版（frozen）設定與模型放 `%LOCALAPPDATA%\MeetingRecorder`，錄音預設放「文件\會議錄音」；開發版放在專案資料夾。
+- 每次更版：
+  1. 改 `installer.py` 的 `VERSION`
+  2. 更新 `CHANGELOG.md`
+  3. 在 Notion「會議錄音工具 開發紀錄」新增更版紀錄（含動機、做法、遇到的問題，供日後寫開發心得與行銷影片）
+  4. 重新打包並跑 `--selftest`

@@ -1,0 +1,11 @@
+faster-whisper==1.2.1
+ctranslate2==4.9.0
+huggingface_hub==2.4.0
+imageio-ffmpeg==0.8.1
+numpy==2.5.4
+opencc-python-reimplemented==0.1.7
+PyAudioWPatch==0.2.12.9
+pywin32==312
+Pillow==13.0.0
+# 打包用
+pyinstaller==6.22.3

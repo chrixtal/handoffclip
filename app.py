@@ -1,0 +1,673 @@
+"""會議錄音工具 — 錄系統聲音 + 麥克風（可選螢幕），轉逐字稿後送到 Claude / ChatGPT 做會議記錄。"""
+import json
+import os
+import queue
+import re
+import shutil
+import threading
+import tkinter as tk
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+import sys
+
+# 安裝版（無 console）沒有 stdout/stderr，部分套件寫入時會出錯，先接到空裝置
+for _name in ("stdout", "stderr"):
+    if getattr(sys, _name) is None:
+        setattr(sys, _name, open(os.devnull, "w"))
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+import editor
+import keyframes
+import meetwatch
+import recorder
+import transcribe
+import winpaths
+from tooltip import tip
+
+APP_DIR = Path(__file__).resolve().parent
+FROZEN = getattr(sys, "frozen", False)
+if FROZEN:  # 安裝版：設定與模型放使用者資料夾，錄音預設放「文件\會議錄音」
+    DATA_DIR = winpaths.data_dir()
+    DEFAULT_OUT = winpaths.special_folder(winpaths.CSIDL_PERSONAL) / "會議錄音"
+else:
+    DATA_DIR = APP_DIR
+    DEFAULT_OUT = APP_DIR / "recordings"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+transcribe.MODELS_DIR = DATA_DIR / "models"
+CONFIG_PATH = DATA_DIR / "config.json"
+PROMPT_PATH = DATA_DIR / "prompt.txt"
+MEDIA_EXT = {".m4a", ".mp3", ".wav", ".mp4", ".mkv", ".webm", ".aac", ".flac", ".ogg", ".mov", ".wma"}
+
+DEFAULT_PROMPT = """你是專業的會議記錄秘書。以下是一場會議的逐字稿（由語音辨識產生，可能有錯字或同音字，請依上下文自行修正）。
+請用繁體中文整理成會議記錄，包含：
+
+1. 會議摘要（3～5 句）
+2. 討論重點（依主題分段條列）
+3. 決議事項
+4. 待辦事項（表格：事項｜負責人｜期限；逐字稿沒提到的欄位填「未定」）
+5. 待確認 / 未解決的問題
+
+逐字稿中的 [時:分:秒] 是時間戳，重要結論請附上對應時間以便回查。不要編造逐字稿中沒有的內容。"""
+
+SITES = {"Claude": "https://claude.ai/new", "ChatGPT": "https://chatgpt.com/"}
+LANGS = {"中文": "zh", "English": "en", "自動偵測": "auto"}
+MODELS = ["base", "small", "medium", "large-v3-turbo"]
+
+
+ICON_PATH = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "assets" / "icon.ico"
+
+
+def set_icon(win):
+    try:
+        win.iconbitmap(default=str(ICON_PATH))   # default= 讓之後開的視窗（剪輯視窗等）也套用
+    except Exception:
+        pass
+
+
+def load_config():
+    cfg = {"output_dir": str(DEFAULT_OUT), "system": True, "mic": True,
+           "screen": False, "auto_transcribe": True, "model": "small", "lang": "中文",
+           "mic_name": "", "auto_meeting": True, "send_frames": True}
+    try:
+        cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+    except Exception:
+        pass
+    return cfg
+
+
+def fmt_time(sec):
+    sec = int(sec)
+    return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.cfg = load_config()
+        self.rec = None
+        self.jobs = 0              # 背景工作數（合成 / 轉逐字稿）
+        self.q = queue.Queue()     # 背景執行緒 → UI
+        self.auto_rec = False      # 這次錄製是否由「偵測到會議」自動開始
+        self.meeting_seen = False  # 錄製期間是否曾偵測到會議軟體在用麥克風
+        self.suppress = False      # 使用者在會議中手動停止 → 這場會議不再自動開錄
+        self.detect_hits = 0
+        self.idle_polls = 0
+        self.poll_n = 0
+        if not PROMPT_PATH.exists():
+            PROMPT_PATH.write_text(DEFAULT_PROMPT, encoding="utf-8")
+
+        root.title("會議錄音工具")
+        s = root.winfo_fpixels("1i") / 96.0  # 依螢幕縮放比例調整視窗大小
+        root.geometry(f"{int(660 * s)}x{int(760 * s)}")
+        root.minsize(int(620 * s), int(640 * s))
+        set_icon(root)
+        pad = dict(padx=12, pady=4)
+
+        # ---- 錄製設定 ----
+        box = ttk.LabelFrame(root, text="錄製")
+        box.pack(fill="x", **pad)
+        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=4)
+        ttk.Label(row, text="會議名稱").pack(side="left")
+        self.name_var = tk.StringVar()
+        tip(ttk.Entry(row, textvariable=self.name_var),
+            "這場會議的名稱，會用在資料夾名稱（例如 2026-11-19_1400_週會）。\n"
+            "留白時自動錄製會用會議軟體名稱，手動錄製則叫「會議」。"
+            ).pack(side="left", fill="x", expand=True, padx=6)
+
+        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=2)
+        self.sys_var = tk.BooleanVar(value=self.cfg["system"])
+        self.mic_var = tk.BooleanVar(value=self.cfg["mic"])
+        self.scr_var = tk.BooleanVar(value=self.cfg["screen"])
+        tip(ttk.Checkbutton(row, text="會議聲音（電腦播放的聲音）", variable=self.sys_var),
+            "錄下喇叭 / 耳機裡聽到的聲音，也就是其他與會者說的話。").pack(side="left")
+        tip(ttk.Checkbutton(row, text="麥克風", variable=self.mic_var),
+            "錄下你自己說的話。").pack(side="left", padx=10)
+        tip(ttk.Checkbutton(row, text="錄螢幕", variable=self.scr_var),
+            "同時錄下整個螢幕畫面（video.mp4）。\n之後可擷取「關鍵畫面」附給 AI，辨識誰在說話、簡報內容。").pack(side="left")
+
+        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=2)
+        ttk.Label(row, text="麥克風").pack(side="left")
+        self.mic_combo = tip(ttk.Combobox(row, state="readonly"), "選擇要錄哪一支麥克風。")
+        self.mic_combo.pack(side="left", fill="x", expand=True, padx=6)
+        tip(ttk.Button(row, text="重新整理", width=8, command=self.refresh_mics),
+            "插拔耳機或麥克風後，按這裡重新讀取清單。").pack(side="left")
+        self.refresh_mics()
+
+        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=6)
+        self.rec_btn = tk.Button(row, text="●  開始錄製", font=("Microsoft JhengHei UI", 12, "bold"),
+                                 bg="#c62828", fg="white", activebackground="#8e0000",
+                                 activeforeground="white", relief="flat", width=14, height=2,
+                                 command=self.toggle_record)
+        tip(self.rec_btn, "開始 / 停止錄製。停止後會自動合成檔案，並依設定轉逐字稿。")
+        self.rec_btn.pack(side="left")
+        self.timer_var = tk.StringVar(value="00:00:00")
+        tip(ttk.Label(row, textvariable=self.timer_var, font=("Consolas", 22)),
+            "已錄製的時間。").pack(side="left", padx=16)
+        meters = ttk.Frame(row); meters.pack(side="left", fill="x", expand=True)
+        self.sys_meter = self._meter(meters, "會議", "會議聲音的音量。有人說話時應該會跳動，完全不動代表沒錄到。")
+        self.mic_meter = self._meter(meters, "麥克風", "麥克風的音量。你說話時應該會跳動。")
+
+        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=(0, 6))
+        self.auto_var = tk.BooleanVar(value=self.cfg["auto_transcribe"])
+        tip(ttk.Checkbutton(row, text="錄完自動轉逐字稿", variable=self.auto_var),
+            "錄製結束後自動在這台電腦上轉成逐字稿（音檔不會上傳）。\n有錄螢幕的話也會一併擷取關鍵畫面。").pack(side="left")
+        ttk.Label(row, text="語言").pack(side="left", padx=(14, 2))
+        self.lang_combo = tip(ttk.Combobox(row, state="readonly", width=8, values=list(LANGS)),
+                              "會議使用的語言。中英夾雜選「中文」即可。")
+        self.lang_combo.set(self.cfg["lang"] if self.cfg["lang"] in LANGS else "中文")
+        self.lang_combo.pack(side="left")
+        ttk.Label(row, text="模型").pack(side="left", padx=(14, 2))
+        self.model_combo = tip(ttk.Combobox(row, state="readonly", width=14, values=MODELS),
+                               "語音辨識模型：越大越準但越慢。\nbase 最快、small 平衡（建議）、medium / large-v3-turbo 最準。\n第一次使用某個模型時會自動下載。")
+        self.model_combo.set(self.cfg["model"] if self.cfg["model"] in MODELS else "small")
+        self.model_combo.pack(side="left")
+
+        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=(0, 6))
+        self.meet_var = tk.BooleanVar(value=self.cfg["auto_meeting"])
+        tip(ttk.Checkbutton(row, text="會議開始時自動錄製（並縮小視窗），會議結束自動停止",
+                            variable=self.meet_var, command=self.save_config),
+            "偵測到 Zoom、Teams、Google Meet、LINE 等會議軟體開始使用麥克風時自動開錄，\n"
+            "會議軟體放開麥克風 20 秒後自動停止。程式要開著才偵測得到。").pack(side="left")
+        self.boot_var = tk.BooleanVar(value=winpaths.startup_shortcut().exists())
+        tip(ttk.Checkbutton(row, text="開機時自動開啟", variable=self.boot_var, command=self.toggle_startup),
+            "開機後自動開啟並縮小到工作列，等會議開始就自動錄。").pack(side="left", padx=10)
+
+        # ---- 錄製清單 ----
+        box = ttk.LabelFrame(root, text="會議清單")
+        box.pack(fill="both", expand=True, **pad)
+        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=4)
+        self.dir_var = tk.StringVar(value=self.cfg["output_dir"])
+        tip(ttk.Label(row, textvariable=self.dir_var, foreground="#555"),
+            "錄音檔儲存的資料夾。").pack(side="left", fill="x", expand=True)
+        tip(ttk.Button(row, text="變更資料夾", command=self.change_dir),
+            "改變錄音檔儲存的資料夾。").pack(side="left")
+        tip(ttk.Button(row, text="匯入錄音檔", command=self.import_file),
+            "把其他地方的錄音 / 錄影檔（mp3、m4a、mp4…）加進清單，\n就能用同樣的方式剪輯、轉逐字稿、做會議記錄。").pack(side="left", padx=4)
+
+        lf = ttk.Frame(box); lf.pack(fill="both", expand=True, padx=8)
+        self.listbox = tk.Listbox(lf, activestyle="none", font=("Microsoft JhengHei UI", 10))
+        tip(self.listbox, "所有會議。[影片] = 有錄螢幕，[逐字稿] = 已轉好逐字稿，[關鍵畫面] = 已擷取畫面。\n雙擊可開啟「檢視 / 剪輯」。")
+        self.listbox.bind("<Double-Button-1>", lambda e: self.open_editor())
+        sb = ttk.Scrollbar(lf, command=self.listbox.yview)
+        self.listbox.config(yscrollcommand=sb.set)
+        self.listbox.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+
+        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=(6, 2))
+        tip(ttk.Button(row, text="檢視 / 剪輯", command=self.open_editor),
+            "看波形、試聽、看畫面，剪掉多餘的部分或另存其中一段。").pack(side="left")
+        tip(ttk.Button(row, text="轉逐字稿", command=self.transcribe_selected),
+            "把選取的會議轉成帶時間戳的逐字稿（在這台電腦上處理）。").pack(side="left", padx=4)
+        tip(ttk.Button(row, text="擷取關鍵畫面", command=self.keyframes_selected),
+            f"從錄影中找出畫面有變化的時刻，每 4 個畫面拼成一張並標上時間，\n最多 {keyframes.DEFAULT_MAX_SHEETS} 張圖。"
+            "送到 AI 時一起附上，可辨識發言者、簡報內容，又比直接上傳影片省很多 token。").pack(side="left")
+        tip(ttk.Button(row, text="開啟資料夾", command=self.open_folder),
+            "在檔案總管開啟選取的會議資料夾。").pack(side="right")
+        tip(ttk.Button(row, text="編輯提示詞", command=lambda: os.startfile(PROMPT_PATH)),
+            "修改送給 AI 的指示（會議記錄的格式、要整理哪些項目）。").pack(side="right", padx=4)
+
+        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=(2, 6))
+        send_tip = ("複製「提示詞＋逐字稿」並開啟 {}，在輸入框按 Ctrl+V 貼上即可。\n"
+                    "有關鍵畫面時會同時開啟圖片資料夾，把圖片拖進對話框一起送出。")
+        tip(ttk.Button(row, text="送到 Claude", command=lambda: self.send("Claude")),
+            send_tip.format("Claude")).pack(side="left")
+        tip(ttk.Button(row, text="送到 ChatGPT", command=lambda: self.send("ChatGPT")),
+            send_tip.format("ChatGPT")).pack(side="left", padx=4)
+        self.frames_var = tk.BooleanVar(value=self.cfg["send_frames"])
+        tip(ttk.Checkbutton(row, text="附上關鍵畫面", variable=self.frames_var, command=self.save_config),
+            "有錄影的會議，送出時一併附上關鍵畫面拼貼圖（還沒擷取的話會先擷取）。").pack(side="left", padx=8)
+
+        # ---- 狀態列 ----
+        row = ttk.Frame(root); row.pack(fill="x", padx=12)
+        self.pct_var = tk.StringVar(value="")
+        ttk.Label(row, textvariable=self.pct_var, width=5, anchor="e",
+                  font=("Consolas", 11, "bold")).pack(side="right")
+        self.progress = ttk.Progressbar(row, maximum=1.0)
+        self.progress.pack(side="left", fill="x", expand=True, ipady=4)
+        self.status_var = tk.StringVar(value="就緒")
+        ttk.Label(root, textvariable=self.status_var, anchor="w", wraplength=int(610 * s)).pack(fill="x", padx=12, pady=(2, 8))
+
+        self.refresh_list()
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.after(100, self.tick)
+
+    # ---------- 小工具 ----------
+    def _meter(self, parent, label, help_text):
+        row = ttk.Frame(parent); row.pack(fill="x", pady=1)
+        ttk.Label(row, text=label, width=6).pack(side="left")
+        bar = tip(ttk.Progressbar(row, maximum=1.0), help_text)
+        bar.pack(side="left", fill="x", expand=True)
+        return bar
+
+    def out_dir(self):
+        d = Path(self.cfg["output_dir"])
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def save_config(self):
+        self.cfg.update(system=self.sys_var.get(), mic=self.mic_var.get(), screen=self.scr_var.get(),
+                        auto_transcribe=self.auto_var.get(), model=self.model_combo.get(),
+                        lang=self.lang_combo.get(), mic_name=self.mic_combo.get(),
+                        auto_meeting=self.meet_var.get(), send_frames=self.frames_var.get())
+        CONFIG_PATH.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @property
+    def busy(self):
+        return self.jobs > 0
+
+    def status(self, msg, frac=None):
+        self.status_var.set(msg)
+        if frac is not None:
+            self.progress["value"] = frac
+            self.pct_var.set(f"{frac * 100:.0f}%" if self.busy and 0 < frac <= 1 else "")
+
+    def toggle_startup(self):
+        lnk = winpaths.startup_shortcut()
+        try:
+            if self.boot_var.get():
+                if FROZEN:
+                    target, args = Path(sys.executable), "--minimized"
+                else:
+                    target = Path(sys.executable).with_name("pythonw.exe")
+                    args = f'"{APP_DIR / "app.py"}" --minimized'
+                winpaths.make_shortcut(lnk, target, args, workdir=APP_DIR)
+            else:
+                lnk.unlink(missing_ok=True)
+        except Exception as e:
+            self.boot_var.set(lnk.exists())
+            messagebox.showerror("會議錄音工具", f"無法設定開機自動開啟：{e}")
+
+    def refresh_mics(self):
+        try:
+            mics = recorder.list_microphones()
+        except Exception as e:
+            mics = []
+            self.root.after(0, lambda: self.status(f"無法列出麥克風：{e}"))
+        names = [m["name"] for m in mics]
+        self.mic_combo["values"] = names
+        saved = self.cfg.get("mic_name")
+        default = next((m["name"] for m in mics if m["default"]), names[0] if names else "")
+        self.mic_combo.set(saved if saved in names else default)
+
+    def refresh_list(self, select=None):
+        self.sessions = sorted((p for p in self.out_dir().iterdir() if p.is_dir()), reverse=True)
+        self.listbox.delete(0, "end")
+        for p in self.sessions:
+            tags = []
+            if (p / "video.mp4").exists():
+                tags.append("影片")
+            if (p / "transcript.txt").exists():
+                tags.append("逐字稿")
+            if (p / keyframes.OUT_DIR).exists():
+                tags.append("關鍵畫面")
+            self.listbox.insert("end", p.name + (f"   [{'、'.join(tags)}]" if tags else ""))
+        if select in self.sessions:
+            i = self.sessions.index(select)
+            self.listbox.selection_set(i)
+            self.listbox.see(i)
+
+    def selected(self):
+        sel = self.listbox.curselection()
+        if not sel:
+            messagebox.showinfo("會議錄音工具", "請先在清單中選一場會議。")
+            return None
+        return self.sessions[sel[0]]
+
+    @staticmethod
+    def media_of(folder):
+        for name in ("audio.m4a", "video.mp4"):
+            if (folder / name).exists():
+                return folder / name
+        return next((f for f in sorted(folder.iterdir()) if f.suffix.lower() in MEDIA_EXT), None)
+
+    # ---------- 錄製 ----------
+    def toggle_record(self):
+        if self.rec:
+            if self.meeting_seen or self.auto_rec:
+                self.suppress = True  # 會議還沒結束就手動停止 → 這場不要再自動開錄
+            self.stop_record()
+            return
+        if not (self.sys_var.get() or self.mic_var.get() or self.scr_var.get()):
+            messagebox.showinfo("會議錄音工具", "請至少勾選一種錄製來源。")
+            return
+        self.start_record()
+
+    def start_record(self, auto_name=None):
+        name = self.name_var.get().strip() or auto_name or "會議"
+        name = re.sub(r'[\\/:*?"<>|]+', "_", name)
+        folder = self.out_dir() / f"{datetime.now():%Y-%m-%d_%H%M}_{name}"
+        rec = recorder.Recorder(folder, system=self.sys_var.get(), mic=self.mic_var.get(),
+                                mic_name=self.mic_combo.get() or None, screen=self.scr_var.get())
+        try:
+            rec.start()
+        except Exception as e:
+            if auto_name:
+                self.status(f"偵測到 {auto_name} 會議，但無法開始錄製：{e}")
+            else:
+                messagebox.showerror("無法開始錄製", str(e))
+            return False
+        self.rec = rec
+        self.auto_rec = bool(auto_name)
+        self.meeting_seen = bool(auto_name)
+        self.idle_polls = 0
+        self.save_config()
+        self.rec_btn.config(text="■  停止錄製", bg="#37474f", activebackground="#102027")
+        how = f"偵測到 {auto_name} 會議，自動錄製中" if auto_name else "錄製中"
+        self.status(f"{how} → {folder.name}", 0)
+        return True
+
+    def stop_record(self, reason=None):
+        rec, self.rec = self.rec, None
+        self.auto_rec = self.meeting_seen = False
+        self.root.title("會議錄音工具")
+        self.rec_btn.config(text="●  開始錄製", bg="#c62828", activebackground="#8e0000")
+        self.sys_meter["value"] = self.mic_meter["value"] = 0
+        self.status((reason + "，" if reason else "") + "合成檔案中…")
+        auto = self.auto_var.get()
+        self.run_bg(lambda: self._finish(rec, auto))
+
+    # ---------- 自動偵測會議 ----------
+    def poll_meeting(self):
+        if not self.meet_var.get():
+            self.detect_hits = 0
+            return
+        if self.rec:
+            if meetwatch.mic_busy_by_meeting_app():
+                self.meeting_seen = True
+                self.idle_polls = 0
+            elif self.meeting_seen:
+                self.idle_polls += 1
+                if self.idle_polls * 2 >= 20:  # 會議軟體放開麥克風 20 秒 → 會議結束
+                    self.stop_record(reason="會議已結束，自動停止錄製")
+            return
+        if self.suppress:
+            if not meetwatch.mic_busy_by_meeting_app():
+                self.suppress = False
+            return
+        app = meetwatch.current_meeting()
+        self.detect_hits = self.detect_hits + 1 if app else 0
+        if app and self.detect_hits >= 2:   # 連續約 4 秒都在開會才開錄，避免測試麥克風之類的誤觸
+            self.detect_hits = 0
+            if self.start_record(auto_name=app):
+                self.root.iconify()
+
+    def _finish(self, rec, auto_transcribe):
+        out = rec.stop()
+        self.q.put(("refresh", rec.folder))
+        if auto_transcribe and out.get("video"):
+            try:
+                self._keyframes(rec.folder)   # 很快（只讀關鍵影格），先做
+            except Exception:
+                pass
+        if auto_transcribe and out["audio"]:
+            self._transcribe(rec.folder)
+        else:
+            self.q.put(("status", f"已儲存：{rec.folder.name}", 0))
+
+    # ---------- 關鍵畫面 ----------
+    @staticmethod
+    def video_of(folder):
+        return next((f for f in sorted(folder.iterdir())
+                     if f.suffix.lower() in editor.VIDEO_EXT and not f.name.startswith("_")), None)
+
+    def _keyframes(self, folder):
+        video = self.video_of(folder)
+        if not video:
+            raise RuntimeError("這場會議沒有錄影，無法擷取關鍵畫面。")
+        sheets, _ = keyframes.extract(video, folder, duration=editor.probe_duration(video),
+                                      progress=lambda frac, msg: self.q.put(("status", msg, frac)))
+        self.q.put(("refresh", folder))
+        return sheets
+
+    def keyframes_selected(self):
+        folder = self.selected()
+        if not folder or self._blocked():
+            return
+        if not self.video_of(folder):
+            messagebox.showinfo("會議錄音工具", "這場會議沒有錄影（錄製時沒有勾「錄螢幕」），無法擷取關鍵畫面。")
+            return
+
+        def job():
+            sheets = self._keyframes(folder)
+            self.q.put(("call", lambda: os.startfile(folder / keyframes.OUT_DIR)))
+            self.q.put(("status", f"關鍵畫面完成：{len(sheets)} 張拼貼圖（已開啟資料夾）", 1.0))
+        self.run_bg(job)
+
+    # ---------- 逐字稿 ----------
+    def _transcribe(self, folder):
+        media = self.media_of(folder)
+        if not media:
+            raise RuntimeError("這個資料夾裡沒有可轉逐字稿的音檔或影片。")
+        partial = folder / "transcript.partial.txt"  # 邊辨識邊寫，完成才改名
+        transcribe.transcribe(
+            media, partial, model_name=self.model_combo.get(),
+            language=LANGS[self.lang_combo.get()],
+            progress=lambda frac, msg: self.q.put(("status", msg, frac)))
+        partial.replace(folder / "transcript.txt")
+        self.q.put(("refresh", folder))
+        self.q.put(("status", f"逐字稿完成：{folder.name}　→ 可按「送到 Claude / ChatGPT」", 1.0))
+
+    def transcribe_selected(self, then=None):
+        folder = self.selected()
+        if not folder or self._blocked():
+            return
+
+        def job():
+            self._transcribe(folder)
+            if then:
+                self.q.put(("call", then))
+        self.run_bg(job)
+
+    # ---------- 送到 AI ----------
+    def send(self, site):
+        folder = self.selected()
+        if not folder:
+            return
+        need_text = not (folder / "transcript.txt").exists()
+        need_frames = (self.frames_var.get() and self.video_of(folder) is not None
+                       and not keyframes.existing(folder)[0])
+        if not (need_text or need_frames):
+            self._send(site, folder)
+            return
+        if self._blocked():
+            return
+        todo = "、".join(x for x, n in (("轉逐字稿", need_text), ("擷取關鍵畫面", need_frames)) if n)
+        if not messagebox.askyesno("會議錄音工具", f"這場會議要先{todo}，要現在開始嗎？\n（完成後會自動開啟 {site}）"):
+            return
+
+        def job():
+            if need_frames:
+                self._keyframes(folder)
+            if need_text:
+                self._transcribe(folder)
+            self.q.put(("call", lambda: self._send(site, folder)))
+        self.run_bg(job)
+
+    def _send(self, site, folder):
+        prompt = PROMPT_PATH.read_text(encoding="utf-8").strip()
+        transcript = (folder / "transcript.txt").read_text(encoding="utf-8").strip()
+        sheets, index = keyframes.existing(folder) if self.frames_var.get() else ([], "")
+        note = keyframes.prompt_note(sheets, index) if sheets else ""
+        text = (f"{prompt}{note}\n\n會議：{folder.name}\n\n===== 逐字稿開始 =====\n{transcript}\n"
+                "===== 逐字稿結束 =====")
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.root.update()
+        webbrowser.open(SITES[site])
+        msg = f"提示詞＋逐字稿已複製（{len(text):,} 字）。在 {site} 的輸入框按 Ctrl+V 貼上"
+        if sheets:
+            os.startfile(folder / keyframes.OUT_DIR)
+            msg += f"，再把剛開啟的資料夾裡 {len(sheets)} 張關鍵畫面圖片拖進對話框，一起送出。"
+        else:
+            msg += "後送出即可。"
+        self.status(msg, 0)
+
+    # ---------- 其他 ----------
+    def open_editor(self):
+        folder = self.selected()
+        if not folder or self._blocked():
+            return
+        editor.Editor(self.root, folder, on_saved=lambda f: self.refresh_list(select=f))
+
+    def open_folder(self):
+        sel = self.listbox.curselection()
+        os.startfile(self.sessions[sel[0]] if sel else self.out_dir())
+
+    def change_dir(self):
+        d = filedialog.askdirectory(initialdir=self.cfg["output_dir"], title="選擇錄音儲存資料夾")
+        if d:
+            self.cfg["output_dir"] = d
+            self.dir_var.set(d)
+            self.save_config()
+            self.refresh_list()
+
+    def import_file(self):
+        f = filedialog.askopenfilename(
+            title="選擇既有的會議錄音 / 錄影檔",
+            filetypes=[("音訊 / 影片", " ".join("*" + e for e in sorted(MEDIA_EXT))), ("所有檔案", "*.*")])
+        if not f:
+            return
+        src = Path(f)
+        mtime = datetime.fromtimestamp(src.stat().st_mtime)
+        folder = self.out_dir() / f"{mtime:%Y-%m-%d_%H%M}_{src.stem}"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.status(f"複製 {src.name} 中…")
+        self.run_bg(lambda: (shutil.copy2(src, folder / src.name),
+                             self.q.put(("refresh", folder)),
+                             self.q.put(("status", f"已匯入：{folder.name}", 0))))
+
+    def _blocked(self):
+        if self.busy or self.rec:
+            messagebox.showinfo("會議錄音工具", "目前正在錄製或處理中，請稍候再試。")
+            return True
+        return False
+
+    def run_bg(self, fn):
+        self.jobs += 1
+
+        def wrap():
+            try:
+                fn()
+            except Exception as e:
+                self.q.put(("error", str(e)))
+            finally:
+                self.q.put(("done",))
+        threading.Thread(target=wrap, daemon=True).start()
+
+    def tick(self):
+        if self.rec:
+            t = fmt_time(self.rec.elapsed())
+            self.timer_var.set(t)
+            self.root.title(f"● 錄製中 {t} — 會議錄音工具")  # 縮小時在工作列也看得到
+            s, m = self.rec.levels()
+            self.sys_meter["value"] = min(1.0, s ** 0.5)
+            self.mic_meter["value"] = min(1.0, m ** 0.5)
+        self.poll_n += 1
+        if self.poll_n % 20 == 0:  # 每 2 秒檢查一次會議
+            try:
+                self.poll_meeting()
+            except Exception as e:
+                self.status(f"偵測會議時發生錯誤：{e}")
+        try:
+            while True:
+                msg = self.q.get_nowait()
+                if msg[0] == "status":
+                    self.status(msg[1], msg[2] if len(msg) > 2 else None)
+                elif msg[0] == "refresh":
+                    self.refresh_list(select=msg[1])
+                elif msg[0] == "error":
+                    self.status("發生錯誤", 0)
+                    messagebox.showerror("會議錄音工具", msg[1])
+                elif msg[0] == "call":
+                    msg[1]()
+                elif msg[0] == "done":
+                    self.jobs -= 1
+                    if not self.jobs:
+                        self.pct_var.set("")
+        except queue.Empty:
+            pass
+        self.root.after(100, self.tick)
+
+    def on_close(self):
+        if self.rec:
+            if not messagebox.askyesno("會議錄音工具", "正在錄製中，要停止並儲存後關閉嗎？"):
+                return
+            rec, self.rec = self.rec, None
+            self.status("儲存中，請稍候…")
+            self.root.update()
+            try:
+                rec.stop()
+            except Exception as e:
+                messagebox.showerror("會議錄音工具", str(e))
+        elif self.busy and not messagebox.askyesno("會議錄音工具", "還有工作在處理中（合成或轉逐字稿），確定要關閉嗎？"):
+            return
+        self.save_config()
+        self.root.destroy()
+
+
+def selftest(out_file):
+    """安裝版自我檢查：錄 3 秒（聲音＋螢幕）再轉逐字稿，結果寫到 out_file。"""
+    import tempfile
+    import time
+    import traceback
+    log = []
+    try:
+        d = Path(tempfile.mkdtemp(prefix="mr_selftest_"))
+        r = recorder.Recorder(d, system=True, mic=bool(recorder.list_microphones()), screen=True)
+        r.start()
+        time.sleep(3)
+        res = r.stop()
+        log.append(f"record ok: {[f.name for f in d.iterdir()]}")
+        transcribe.transcribe(res["audio"], d / "t.txt", model_name="base")
+        log.append("transcribe ok")
+        sheets, _ = keyframes.extract(d / "video.mp4", d)
+        log.append(f"keyframes ok: {len(sheets)} sheet(s)")
+        clip = editor.export_clip(d, 0.5, 2.5, d / "clip", precise=True)
+        log.append(f"clip ok: {editor.probe_duration(clip / 'video.mp4'):.1f}s")
+        editor.trim_folder(d, 1.0, 2.5)
+        log.append(f"trim ok: {editor.probe_duration(d / 'video.mp4'):.1f}s")
+    except Exception:
+        log.append(traceback.format_exc())
+    Path(out_file).write_text("\n".join(log), encoding="utf-8")
+
+
+def uninstall():
+    import subprocess
+    import tempfile
+    import winreg
+    root = tk.Tk()
+    root.withdraw()
+    if not messagebox.askyesno("解除安裝", f"要解除安裝「{winpaths.APP_NAME}」嗎？\n\n錄音檔、逐字稿和設定會保留，不會刪除。"):
+        return
+    for p in winpaths.shortcut_paths() + [winpaths.startup_shortcut()]:
+        p.unlink(missing_ok=True)
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, winpaths.UNINSTALL_KEY)
+    except OSError:
+        pass
+    target = Path(sys.executable).parent
+    subprocess.Popen(f'cmd /c ping -n 4 127.0.0.1 >nul & rmdir /s /q "{target}"',
+                     creationflags=0x08000000, cwd=tempfile.gettempdir())
+    messagebox.showinfo("解除安裝", "已解除安裝。")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
+        selftest(sys.argv[2])
+        sys.exit()
+    if FROZEN and "--uninstall" in sys.argv:
+        uninstall()
+        sys.exit()
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # 高 DPI 螢幕不模糊
+    except Exception:
+        pass
+    root = tk.Tk()
+    App(root)
+    if "--minimized" in sys.argv:  # 開機自動開啟：縮小到工作列等會議開始
+        root.iconify()
+    root.mainloop()
