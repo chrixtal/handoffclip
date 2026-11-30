@@ -7,7 +7,7 @@ $py = ".\.venv\Scripts\python.exe"
 # 1) 主程式（資料夾形式）
 & $py tools\make_icon.py
 & $py -m PyInstaller --noconfirm --clean --windowed --name MeetingRecorder `
-    --icon assets\icon.ico --add-data "assets;assets" `
+    --icon assets\icon.ico --add-data "assets;assets" --add-data "CHANGELOG.md;." `
     --collect-all ctranslate2 --collect-all onnxruntime --collect-all imageio_ffmpeg `
     --collect-data faster_whisper --collect-data opencc `
     --exclude-module pytest --exclude-module IPython `

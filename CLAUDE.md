@@ -6,7 +6,8 @@
 - `recordings/`、`models/`、`config.json`、`prompt.txt` 是使用者資料，**不可提交、不可修改**；測試請複製到暫存資料夾。
 - 安裝版（frozen）設定與模型放 `%LOCALAPPDATA%\MeetingRecorder`，錄音預設放「文件\會議錄音」；開發版放在專案資料夾。
 - 每次更版：
-  1. 改 `installer.py` 的 `VERSION`
-  2. 更新 `CHANGELOG.md`
+  1. 改 `version.py` 的 `VERSION`（標題列、關於、安裝程式都讀這裡）
+  2. 更新 `CHANGELOG.md`，標題格式維持 `## vX.Y — 日期`：程式啟動時會讀這一段當作「本版更新內容」跳出
   3. 在 Notion「會議錄音工具 開發紀錄」新增更版紀錄（含動機、做法、遇到的問題，供日後寫開發心得與行銷影片）
-  4. 重新打包並跑 `--selftest`
+  4. 重新打包並跑 `--selftest`（結果要有 `changelog ok: vX.Y`）
+- 公司的檔案加密軟體會把 venv python 寫出的 `.py` 加上 `%TSD-Header-###%` 加密；改程式碼用 Edit/Write 工具或 shell，不要用 Python 腳本寫 `.py`。

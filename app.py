@@ -20,6 +20,7 @@ for _name in ("stdout", "stderr"):
         setattr(sys, _name, open(os.devnull, "w"))
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
+import about
 import editor
 import keyframes
 import meetwatch
@@ -27,6 +28,7 @@ import recorder
 import transcribe
 import winpaths
 from tooltip import tip
+from version import VERSION
 
 APP_DIR = Path(__file__).resolve().parent
 FROZEN = getattr(sys, "frozen", False)
@@ -62,7 +64,8 @@ END_GRACE = 20          # 會議軟體放開麥克風且喇叭無聲幾秒後，
 SILENCE_STOP = 15 * 60  # 喇叭與麥克風都沒聲音幾秒後，保險起見自動停止
 SYS_SOUND = 0.01        # 喇叭聲音峰值超過此值視為「有聲音」（約 -40 dB）
 MIC_SOUND = 0.03        # 麥克風峰值超過此值視為「有人說話」（避開一般環境底噪）
-ICON_PATH =Path(getattr(sys, "_MEIPASS", APP_DIR)) / "assets" / "icon.ico"
+TITLE = f"會議錄音工具 v{VERSION}"
+ICON_PATH = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "assets" / "icon.ico"
 
 
 def set_icon(win):
@@ -106,11 +109,21 @@ class App:
         if not PROMPT_PATH.exists():
             PROMPT_PATH.write_text(DEFAULT_PROMPT, encoding="utf-8")
 
-        root.title("會議錄音工具")
+        root.title(TITLE)
         s = root.winfo_fpixels("1i") / 96.0  # 依螢幕縮放比例調整視窗大小
         root.geometry(f"{int(660 * s)}x{int(760 * s)}")
         root.minsize(int(620 * s), int(640 * s))
         set_icon(root)
+        self.had_config = CONFIG_PATH.exists()
+        menubar = tk.Menu(root)
+        helpm = tk.Menu(menubar, tearoff=0)
+        helpm.add_command(label="本版更新內容", command=lambda: about.show_whats_new(root))
+        helpm.add_command(label="完整更版紀錄（GitHub）", command=lambda: webbrowser.open(about.CHANGELOG_URL))
+        helpm.add_command(label="使用說明與原始碼（GitHub）", command=lambda: webbrowser.open(about.GITHUB_URL))
+        helpm.add_separator()
+        helpm.add_command(label="關於會議錄音工具", command=lambda: about.show_about(root))
+        menubar.add_cascade(label="說明", menu=helpm)
+        root.config(menu=menubar)
         pad = dict(padx=12, pady=4)
 
         # ---- 錄製設定 ----
@@ -198,8 +211,14 @@ class App:
 
         lf = ttk.Frame(box); lf.pack(fill="both", expand=True, padx=8)
         self.listbox = tk.Listbox(lf, activestyle="none", font=("Microsoft JhengHei UI", 10))
-        tip(self.listbox, "所有會議。[影片] = 有錄螢幕，[逐字稿] = 已轉好逐字稿，[關鍵畫面] = 已擷取畫面。\n雙擊可開啟「檢視 / 剪輯」。")
+        tip(self.listbox, "所有會議。[影片] = 有錄螢幕，[逐字稿] = 已轉好逐字稿，[關鍵畫面] = 已擷取畫面。\n雙擊開啟「檢視 / 剪輯」，按 F2 或右鍵可重新命名。")
         self.listbox.bind("<Double-Button-1>", lambda e: self.open_editor())
+        self.listbox.bind("<F2>", lambda e: self.rename_selected())
+        self.listbox.bind("<Button-3>", self.list_menu)
+        self.ctx = tk.Menu(root, tearoff=0)
+        self.ctx.add_command(label="檢視 / 剪輯", command=self.open_editor)
+        self.ctx.add_command(label="重新命名…　F2", command=self.rename_selected)
+        self.ctx.add_command(label="開啟資料夾", command=self.open_folder)
         sb = ttk.Scrollbar(lf, command=self.listbox.yview)
         self.listbox.config(yscrollcommand=sb.set)
         self.listbox.pack(side="left", fill="both", expand=True)
@@ -215,6 +234,8 @@ class App:
             "送到 AI 時一起附上，可辨識發言者、簡報內容，又比直接上傳影片省很多 token。").pack(side="left")
         tip(ttk.Button(row, text="開啟資料夾", command=self.open_folder),
             "在檔案總管開啟選取的會議資料夾。").pack(side="right")
+        tip(ttk.Button(row, text="重新命名", command=self.rename_selected),
+            "修改選取會議的名稱（資料夾名稱），例如把「Zoom」改成「週會」。\n也可以在清單上按 F2 或按右鍵。").pack(side="right", padx=4)
         tip(ttk.Button(row, text="編輯提示詞", command=lambda: os.startfile(PROMPT_PATH)),
             "修改送給 AI 的指示（會議記錄的格式、要整理哪些項目）。").pack(side="right", padx=4)
 
@@ -242,6 +263,22 @@ class App:
         self.refresh_list()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self.tick)
+        root.after(800, self.maybe_whats_new)
+
+    def maybe_whats_new(self):
+        """更新後第一次開啟時，跳出本版更新內容（全新安裝不跳）。"""
+        if self.cfg.get("seen_version") == VERSION:
+            return
+        if not self.had_config:       # 全新安裝：直接記下版本，不打擾
+            self.cfg["seen_version"] = VERSION
+            self.save_config()
+            return
+        if self.root.state() == "iconic" or self.rec:   # 開機縮小待命 / 錄製中：等使用者打開視窗再說
+            self.root.after(3000, self.maybe_whats_new)
+            return
+        self.cfg["seen_version"] = VERSION
+        self.save_config()
+        about.show_whats_new(self.root, first_time=True)
 
     # ---------- 小工具 ----------
     def _meter(self, parent, label, help_text):
@@ -373,7 +410,7 @@ class App:
     def stop_record(self, reason=None):
         rec, self.rec = self.rec, None
         self.auto_rec = self.meeting_seen = False
-        self.root.title("會議錄音工具")
+        self.root.title(TITLE)
         self.rec_btn.config(text="●  開始錄製", bg="#c62828", activebackground="#8e0000")
         self.sys_meter["value"] = self.mic_meter["value"] = 0
         self.status((reason + "，" if reason else "") + "合成檔案中…")
@@ -524,6 +561,40 @@ class App:
             msg += "後送出即可。"
         self.status(msg, 0)
 
+    # ---------- 重新命名 ----------
+    def list_menu(self, event):
+        i = self.listbox.nearest(event.y)
+        if 0 <= i < len(self.sessions):
+            self.listbox.selection_clear(0, "end")
+            self.listbox.selection_set(i)
+            self.ctx.tk_popup(event.x_root, event.y_root)
+
+    def rename_selected(self):
+        folder = self.selected()
+        if not folder:
+            return
+        if self.rec and self.rec.folder == folder:
+            messagebox.showinfo("會議錄音工具", "這場會議正在錄製中，停止錄製後才能改名。")
+            return
+        if self.busy:
+            messagebox.showinfo("會議錄音工具", "目前有工作在處理中（合成、轉逐字稿或擷取畫面），完成後再改名。")
+            return
+        new = ask_name(self.root, folder.name)
+        if not new or new == folder.name:
+            return
+        dest = folder.with_name(new)
+        if dest.exists() and dest.resolve() != folder.resolve():
+            messagebox.showerror("會議錄音工具", f"已經有一場叫「{new}」的會議了，請換個名稱。")
+            return
+        try:
+            folder.rename(dest)
+        except OSError as e:
+            messagebox.showerror("會議錄音工具", f"無法改名：{e}\n\n請先關閉正在使用這場會議檔案的視窗"
+                                 "（檢視 / 剪輯、播放器、檔案總管預覽）再試一次。")
+            return
+        self.refresh_list(select=dest)
+        self.status(f"已改名：{folder.name} → {new}", 0)
+
     # ---------- 其他 ----------
     def open_editor(self):
         folder = self.selected()
@@ -580,7 +651,7 @@ class App:
         if self.rec:
             t = fmt_time(self.rec.elapsed())
             self.timer_var.set(t)
-            self.root.title(f"● 錄製中 {t} — 會議錄音工具")  # 縮小時在工作列也看得到
+            self.root.title(f"● 錄製中 {t} — {TITLE}")  # 縮小時在工作列也看得到
             s, m = self.rec.levels()
             self.sys_meter["value"] = min(1.0, s ** 0.5)
             self.mic_meter["value"] = min(1.0, m ** 0.5)
@@ -632,6 +703,56 @@ class App:
         self.root.destroy()
 
 
+BAD_CHARS = re.compile(r'[\\/:*?"<>|]')
+
+
+def ask_name(master, current):
+    """改名對話框：預先選取日期後面的會議名稱，直接打字就能取代。回傳新名稱或 None。"""
+    win = tk.Toplevel(master)
+    win.title("重新命名")
+    win.transient(master)
+    win.resizable(False, False)
+    f = ttk.Frame(win, padding=16)
+    f.pack()
+    ttk.Label(f, text="新的名稱（建議保留開頭的日期，清單依日期排序）：").pack(anchor="w")
+    var = tk.StringVar(value=current)
+    ent = ttk.Entry(f, textvariable=var, width=48, font=("Microsoft JhengHei UI", 11))
+    ent.pack(fill="x", pady=6)
+    err = ttk.Label(f, text="", foreground="#c62828")
+    err.pack(anchor="w")
+    result = {}
+
+    def ok(_=None):
+        name = var.get().strip().rstrip(". ")
+        if not name:
+            err.config(text="名稱不能空白。")
+            return
+        if BAD_CHARS.search(name):
+            err.config(text='名稱不能包含  \\ / : * ? " < > |')
+            return
+        result["name"] = name
+        win.destroy()
+
+    row = ttk.Frame(f)
+    row.pack(fill="x", pady=(6, 0))
+    ttk.Button(row, text="確定", command=ok).pack(side="right")
+    ttk.Button(row, text="取消", command=win.destroy).pack(side="right", padx=6)
+    win.bind("<Return>", ok)
+    win.bind("<Escape>", lambda e: win.destroy())
+    m = re.match(r"\d{4}-\d{2}-\d{2}_\d{4}_", current)
+
+    def select_name():   # 視窗拿到焦點後再選取，否則選取範圍會被清掉
+        ent.focus_force()
+        ent.selection_range(m.end() if m else 0, "end")
+        ent.icursor("end")
+    win.update_idletasks()
+    win.geometry(f"+{master.winfo_rootx() + 60}+{master.winfo_rooty() + 120}")
+    win.grab_set()
+    win.after(80, select_name)
+    master.wait_window(win)
+    return result.get("name")
+
+
 def selftest(out_file):
     """安裝版自我檢查：錄 3 秒（聲音＋螢幕）再轉逐字稿，結果寫到 out_file。"""
     import tempfile
@@ -653,6 +774,8 @@ def selftest(out_file):
         log.append(f"clip ok: {editor.probe_duration(clip / 'video.mp4'):.1f}s")
         editor.trim_folder(d, 1.0, 2.5)
         log.append(f"trim ok: {editor.probe_duration(d / 'video.mp4'):.1f}s")
+        title, body = about.changelog_section()
+        log.append(f"changelog ok: {title}" if body else "changelog MISSING")
     except Exception:
         log.append(traceback.format_exc())
     Path(out_file).write_text("\n".join(log), encoding="utf-8")
