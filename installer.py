@@ -13,7 +13,7 @@ from tkinter import messagebox, ttk
 
 import winpaths
 
-VERSION = "1.3"
+VERSION = "1.3.1"
 PAYLOAD = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "payload.zip"
 
 

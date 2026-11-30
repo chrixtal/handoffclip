@@ -5,6 +5,7 @@ import queue
 import re
 import shutil
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from datetime import datetime
@@ -57,7 +58,11 @@ LANGS = {"中文": "zh", "English": "en", "自動偵測": "auto"}
 MODELS = ["base", "small", "medium", "large-v3-turbo"]
 
 
-ICON_PATH = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "assets" / "icon.ico"
+END_GRACE = 20          # 會議軟體放開麥克風且喇叭無聲幾秒後，判定會議結束
+SILENCE_STOP = 15 * 60  # 喇叭與麥克風都沒聲音幾秒後，保險起見自動停止
+SYS_SOUND = 0.01        # 喇叭聲音峰值超過此值視為「有聲音」（約 -40 dB）
+MIC_SOUND = 0.03        # 麥克風峰值超過此值視為「有人說話」（避開一般環境底噪）
+ICON_PATH =Path(getattr(sys, "_MEIPASS", APP_DIR)) / "assets" / "icon.ico"
 
 
 def set_icon(win):
@@ -94,7 +99,9 @@ class App:
         self.meeting_seen = False  # 錄製期間是否曾偵測到會議軟體在用麥克風
         self.suppress = False      # 使用者在會議中手動停止 → 這場會議不再自動開錄
         self.detect_hits = 0
-        self.idle_polls = 0
+        self.idle_since = None     # 會議軟體從何時開始不再收音
+        self.last_sys_sound = self.last_any_sound = 0.0
+        self.rec_has_audio = False
         self.poll_n = 0
         if not PROMPT_PATH.exists():
             PROMPT_PATH.write_text(DEFAULT_PROMPT, encoding="utf-8")
@@ -170,7 +177,9 @@ class App:
         tip(ttk.Checkbutton(row, text="會議開始時自動錄製（並縮小視窗），會議結束自動停止",
                             variable=self.meet_var, command=self.save_config),
             "偵測到 Zoom、Teams、Google Meet、LINE 等會議軟體開始使用麥克風時自動開錄，\n"
-            "會議軟體放開麥克風 20 秒後自動停止。程式要開著才偵測得到。").pack(side="left")
+            "會議軟體放開麥克風、而且喇叭 20 秒沒聲音時自動停止。\n"
+            "保險機制：喇叭和麥克風都連續 15 分鐘沒聲音也會自動停止（手動開始的錄製也適用）。\n"
+            "程式要開著才偵測得到。").pack(side="left")
         self.boot_var = tk.BooleanVar(value=winpaths.startup_shortcut().exists())
         tip(ttk.Checkbutton(row, text="開機時自動開啟", variable=self.boot_var, command=self.toggle_startup),
             "開機後自動開啟並縮小到工作列，等會議開始就自動錄。").pack(side="left", padx=10)
@@ -352,7 +361,9 @@ class App:
         self.rec = rec
         self.auto_rec = bool(auto_name)
         self.meeting_seen = bool(auto_name)
-        self.idle_polls = 0
+        self.idle_since = None
+        self.last_sys_sound = self.last_any_sound = time.monotonic()
+        self.rec_has_audio = self.sys_var.get() or self.mic_var.get()
         self.save_config()
         self.rec_btn.config(text="■  停止錄製", bg="#37474f", activebackground="#102027")
         how = f"偵測到 {auto_name} 會議，自動錄製中" if auto_name else "錄製中"
@@ -375,16 +386,24 @@ class App:
             self.detect_hits = 0
             return
         if self.rec:
-            if meetwatch.mic_busy_by_meeting_app():
+            now = time.monotonic()
+            busy = meetwatch.mic_busy_by_meeting_app()   # None = 讀取失敗，當作不知道
+            if busy:
                 self.meeting_seen = True
-                self.idle_polls = 0
-            elif self.meeting_seen:
-                self.idle_polls += 1
-                if self.idle_polls * 2 >= 20:  # 會議軟體放開麥克風 20 秒 → 會議結束
+                self.idle_since = None
+            elif busy is False and self.meeting_seen:
+                self.idle_since = self.idle_since or now
+                # 會議軟體放開麥克風 20 秒，而且這 20 秒內喇叭也沒聲音 → 會議結束
+                # （只看麥克風的話，靜音聽講時有些會議軟體會放開麥克風，會被誤停）
+                if now - self.idle_since >= END_GRACE and now - self.last_sys_sound >= END_GRACE:
                     self.stop_record(reason="會議已結束，自動停止錄製")
+                    return
+            # 保險：喇叭和麥克風都連續 15 分鐘沒聲音 → 一定是忘了關
+            if self.rec_has_audio and now - self.last_any_sound >= SILENCE_STOP:
+                self.stop_record(reason=f"已連續 {SILENCE_STOP // 60} 分鐘沒有聲音，自動停止錄製")
             return
         if self.suppress:
-            if not meetwatch.mic_busy_by_meeting_app():
+            if meetwatch.mic_busy_by_meeting_app() is False:
                 self.suppress = False
             return
         app = meetwatch.current_meeting()
@@ -565,6 +584,11 @@ class App:
             s, m = self.rec.levels()
             self.sys_meter["value"] = min(1.0, s ** 0.5)
             self.mic_meter["value"] = min(1.0, m ** 0.5)
+            now = time.monotonic()
+            if s > SYS_SOUND:
+                self.last_sys_sound = now
+            if s > SYS_SOUND or m > MIC_SOUND:
+                self.last_any_sound = now
         self.poll_n += 1
         if self.poll_n % 20 == 0:  # 每 2 秒檢查一次會議
             try:

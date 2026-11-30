@@ -1,15 +1,18 @@
 """偵測會議是否正在進行。
 
-做法：Windows 會記錄每個程式「目前是否正在使用麥克風」
-(HKCU\\...\\CapabilityAccessManager\\ConsentStore\\microphone，LastUsedTimeStop == 0 代表使用中)。
-只要清單中的會議軟體正在用麥克風，就視為會議進行中；會議軟體在靜音時通常仍保持麥克風開啟。
-瀏覽器（Google Meet / Teams 網頁版等）另外要求有視窗標題看起來像會議，避免語音輸入之類的誤判。
+做法：直接問 Windows 音訊系統（WASAPI 音訊工作階段）「現在有哪些程式正在從麥克風收音」。
+這是公開、有文件的 API，不受 Windows 更新影響。
+
+（v1.3 以前讀的是登錄檔 CapabilityAccessManager\\ConsentStore\\microphone 的 LastUsedTimeStop，
+ 但 2026-11 的 Windows 11 build 26300 更新後那裡不再更新，造成會議結束不會自動停止。）
+
+只要清單中的會議軟體正在收音，就視為會議進行中。
+瀏覽器 / WebView2（Google Meet、新版 Teams 等）另外要求有視窗標題看起來像會議，避免語音輸入之類的誤判。
 """
 import ctypes
 import ctypes.wintypes as wt
-import winreg
-
-KEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+import os
+from ctypes import HRESULT, POINTER, WINFUNCTYPE, byref, c_int, c_uint, c_ulong, c_ushort, c_ubyte, c_void_p
 
 # 程式檔名（小寫）→ 顯示名稱
 APPS = {
@@ -22,52 +25,120 @@ APPS = {
     "gotomeeting.exe": "GoTo Meeting", "g2mcomm.exe": "GoTo Meeting",
     "weixin.exe": "微信", "wechat.exe": "微信", "telegram.exe": "Telegram", "whatsapp.exe": "WhatsApp",
 }
-PACKAGES = {"msteams_": "Teams", "microsoftteams_": "Teams", "5319275a.whatsappdesktop_": "WhatsApp",
-            "zoom.": "Zoom"}
-BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe"}
+BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe",
+            "msedgewebview2.exe"}
+SELF = {"python.exe", "pythonw.exe", "meetingrecorder.exe"}
 # 瀏覽器視窗標題關鍵字 → 顯示名稱
 WEB_MEETINGS = [("meet", "Google Meet"), ("teams", "Teams"), ("zoom", "Zoom"), ("webex", "Webex"),
                 ("jitsi", "Jitsi"), ("whereby", "Whereby"), ("會議", "線上會議"), ("meeting", "線上會議")]
 
-
-def _active_users():
-    """回傳 [(程式檔名或套件名, 是否為封裝 App)]，只列出目前正在使用麥克風的。"""
-    found = []
-
-    def scan(path, packaged):
-        try:
-            k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
-        except OSError:
-            return
-        with k:
-            i = 0
-            while True:
-                try:
-                    sub = winreg.EnumKey(k, i)
-                except OSError:
-                    break
-                i += 1
-                if sub == "NonPackaged":
-                    continue
-                try:
-                    with winreg.OpenKey(k, sub) as s:
-                        stop, _ = winreg.QueryValueEx(s, "LastUsedTimeStop")
-                        start, _ = winreg.QueryValueEx(s, "LastUsedTimeStart")
-                except OSError:
-                    continue
-                if stop == 0 and start:
-                    found.append((sub.split("#")[-1].lower() if not packaged else sub.lower(), packaged))
-
-    scan(KEY, True)
-    scan(KEY + r"\NonPackaged", False)
-    return found
+# ---------------- WASAPI（純 ctypes，不需額外套件） ----------------
+ole32, kernel32 = ctypes.windll.ole32, ctypes.windll.kernel32
+CLSCTX_ALL = 23
+E_CAPTURE, DEVICE_STATE_ACTIVE, SESSION_ACTIVE = 1, 1, 1
 
 
+class GUID(ctypes.Structure):
+    _fields_ = [("Data1", c_ulong), ("Data2", c_ushort), ("Data3", c_ushort), ("Data4", c_ubyte * 8)]
+
+
+def _guid(s):
+    g = GUID()
+    ole32.CLSIDFromString(ctypes.c_wchar_p("{" + s + "}"), byref(g))
+    return g
+
+
+CLSID_MMDeviceEnumerator = _guid("BCDE0395-E52F-467C-8E3D-C4579291692E")
+IID_IMMDeviceEnumerator = _guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
+IID_IAudioSessionManager2 = _guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
+IID_IAudioSessionControl2 = _guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
+
+
+def _m(ptr, index, *argtypes, restype=HRESULT):
+    """取得 COM 物件 vtable 第 index 個方法（HRESULT 失敗時 ctypes 會自動丟 OSError）。"""
+    vtbl = ctypes.cast(ptr, POINTER(POINTER(c_void_p))).contents
+    return WINFUNCTYPE(restype, c_void_p, *argtypes)(vtbl[index])
+
+
+def _release(p):
+    if p and p.value:
+        _m(p, 2, restype=c_ulong)(p)
+
+
+def _proc_name(pid):
+    h = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(520)
+        size = wt.DWORD(520)
+        if kernel32.QueryFullProcessImageNameW(h, 0, buf, byref(size)):
+            return os.path.basename(buf.value).lower()
+        return ""
+    finally:
+        kernel32.CloseHandle(h)
+
+
+def capturing_processes():
+    """回傳 {程式檔名(小寫)} — 目前正在從任何麥克風收音的程式（不含本程式自己）。"""
+    ole32.CoInitializeEx(None, 2)   # 已初始化過也沒關係
+    me = os.getpid()
+    names = set()
+    en, coll = c_void_p(), c_void_p()
+    if ole32.CoCreateInstance(byref(CLSID_MMDeviceEnumerator), None, CLSCTX_ALL,
+                              byref(IID_IMMDeviceEnumerator), byref(en)) < 0:
+        raise OSError("無法建立 MMDeviceEnumerator")
+    try:
+        _m(en, 3, c_int, wt.DWORD, POINTER(c_void_p))(en, E_CAPTURE, DEVICE_STATE_ACTIVE, byref(coll))
+        n = c_uint()
+        _m(coll, 3, POINTER(c_uint))(coll, byref(n))
+        for i in range(n.value):
+            dev, mgr, se = c_void_p(), c_void_p(), c_void_p()
+            try:
+                _m(coll, 4, c_uint, POINTER(c_void_p))(coll, i, byref(dev))
+                _m(dev, 3, POINTER(GUID), wt.DWORD, c_void_p, POINTER(c_void_p))(
+                    dev, byref(IID_IAudioSessionManager2), CLSCTX_ALL, None, byref(mgr))
+                _m(mgr, 5, POINTER(c_void_p))(mgr, byref(se))
+                cnt = c_int()
+                _m(se, 3, POINTER(c_int))(se, byref(cnt))
+                for j in range(cnt.value):
+                    ctl, ctl2 = c_void_p(), c_void_p()
+                    try:
+                        _m(se, 4, c_int, POINTER(c_void_p))(se, j, byref(ctl))
+                        state = c_int()
+                        _m(ctl, 3, POINTER(c_int))(ctl, byref(state))
+                        if state.value != SESSION_ACTIVE:
+                            continue
+                        _m(ctl, 0, POINTER(GUID), POINTER(c_void_p))(ctl, byref(IID_IAudioSessionControl2), byref(ctl2))
+                        pid = wt.DWORD()
+                        _m(ctl2, 14, POINTER(wt.DWORD))(ctl2, byref(pid))
+                        if pid.value and pid.value != me:
+                            name = _proc_name(pid.value)
+                            if name:
+                                names.add(name)
+                    except OSError:
+                        pass
+                    finally:
+                        _release(ctl2)
+                        _release(ctl)
+            except OSError:
+                pass
+            finally:
+                _release(se)
+                _release(mgr)
+                _release(dev)
+    finally:
+        _release(coll)
+        _release(en)
+    return names
+
+
+# ---------------- 視窗標題（判斷瀏覽器是不是在開會） ----------------
 def _window_titles():
     user32 = ctypes.windll.user32
     titles = []
 
-    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    @WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def cb(hwnd, _):
         if user32.IsWindowVisible(hwnd):
             n = user32.GetWindowTextLengthW(hwnd)
@@ -90,43 +161,31 @@ def web_meeting_name():
     return None
 
 
-def current_meeting(exclude=("python.exe", "pythonw.exe", "meetingrecorder.exe")):
+# ---------------- 對外介面 ----------------
+def current_meeting():
     """會議進行中時回傳會議軟體名稱（例如 "Zoom"），否則回傳 None。"""
     try:
-        users = _active_users()
+        names = capturing_processes() - SELF
     except Exception:
         return None
-    browser = False
-    for name, packaged in users:
-        if packaged:
-            for prefix, label in PACKAGES.items():
-                if name.startswith(prefix):
-                    return label
-        elif name in exclude:
-            continue
-        elif name in APPS:
-            return APPS[name]
-        elif name in BROWSERS:
-            browser = True
-    if browser:
+    for n in names:
+        if n in APPS:
+            return APPS[n]
+    if names & BROWSERS:
         return web_meeting_name()
     return None
 
 
 def mic_busy_by_meeting_app():
-    """自動停止用：只看會議軟體 / 瀏覽器是否還在用麥克風（不看視窗標題，切換分頁也不會誤停）。"""
+    """自動停止用：會議軟體 / 瀏覽器是否還在收音（不看視窗標題，切換分頁也不會誤停）。
+    讀取失敗時回傳 None（呼叫端不要因此停止錄製）。"""
     try:
-        users = _active_users()
+        names = capturing_processes() - SELF
     except Exception:
-        return True  # 讀不到就當作還在開會，避免誤停
-    for name, packaged in users:
-        if packaged and any(name.startswith(p) for p in PACKAGES):
-            return True
-        if not packaged and (name in APPS or name in BROWSERS):
-            return True
-    return False
+        return None
+    return bool(names & (set(APPS) | BROWSERS))
 
 
 if __name__ == "__main__":
-    print("active mic users:", _active_users())
+    print("capturing:", capturing_processes())
     print("meeting:", current_meeting(), "| still busy:", mic_busy_by_meeting_app())
