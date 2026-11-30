@@ -47,3 +47,32 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 每場會議一個資料夾：`audio.m4a`、`video.mp4`（有錄螢幕時）、`transcript.txt`、`keyframes/`。
 
 更版紀錄見 [CHANGELOG.md](CHANGELOG.md)。
+
+## 使用前請注意
+
+- **錄音前請先告知並取得與會者同意。** 各地對錄音、錄影有不同法律規定，
+  未經同意錄製他人對話可能違法。請自行確認並負責。
+- **隱私：** 錄音與逐字稿都存在你的電腦。語音辨識在本機執行，不上傳。
+  只有你按「送到 Claude / ChatGPT」時，內容才會複製到剪貼簿並開啟該網站，由你自己貼上送出。
+- **不提供任何保證：** 辨識結果可能有錯，重要內容請人工核對。見 [LICENSE](LICENSE) 的免責條款。
+
+## 授權
+
+Copyright (C) 2026 [chrixtal](https://github.com/chrixtal)
+
+本程式是自由軟體，以 **[GNU Affero General Public License v3.0 或更新版本（AGPL-3.0-or-later）](LICENSE)** 授權。
+
+白話說明（非法律意見，以 [LICENSE](LICENSE) 全文為準）：
+
+- 你可以自由使用、研究、修改、散布本程式，包括商業用途。
+- 如果你散布修改後的版本，或把它做成網路服務提供給他人使用，必須以同一授權（AGPL-3.0）公開你的完整原始碼，並保留原作者的版權聲明。
+- 不得把本程式改成閉源後販售。
+
+「會議錄音工具」名稱與圖示不包含在授權內，請勿用來標示你修改後的版本使其被誤認為官方版本。
+
+第三方元件（含隨安裝程式散布的 FFmpeg）的授權見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 貢獻
+
+歡迎開 Issue 或 Pull Request。提交貢獻即表示你同意以 AGPL-3.0-or-later 授權你的貢獻，
+並同意作者日後可能調整本專案的授權方式（例如提供另外的商業授權）。
