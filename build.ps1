@@ -28,3 +28,20 @@ if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
 Copy-Item dist\MeetingRecorderSetup.exe "dist\會議錄音工具_安裝程式.exe" -Force
 Remove-Item dist\MeetingRecorderSetup.exe
 Get-Item "dist\會議錄音工具_安裝程式.exe" | Select-Object Name, @{n='MB';e={[int]($_.Length/1MB)}}
+
+# 4) 隨身版：程式資料夾＋portable.txt＋內建 small 模型，壓成 zip
+$port = "dist\會議錄音工具_隨身版"
+if (Test-Path $port) { Remove-Item $port -Recurse -Force }
+Copy-Item dist\MeetingRecorder $port -Recurse
+Set-Content "$port\portable.txt" "有這個檔案就是隨身版：設定、模型、錄音都存在這個資料夾裡。" -Encoding utf8
+Copy-Item tools\portable_readme.txt "$port\使用說明.txt"
+if (Test-Path models\small\model.bin) {
+    New-Item -ItemType Directory -Force "$port\data\models" | Out-Null
+    Copy-Item models\small "$port\data\models\small" -Recurse
+    Set-Content "$port\data\models\small\.complete" "" -Encoding ascii
+} else { Write-Warning "找不到 models\small，隨身版第一次轉逐字稿需要上網下載模型" }
+$pzip = "dist\會議錄音工具_隨身版.zip"
+if (Test-Path $pzip) { Remove-Item $pzip }
+& $py -c "import shutil; shutil.make_archive(r'dist\會議錄音工具_隨身版', 'zip', r'dist', '會議錄音工具_隨身版')"
+if ($LASTEXITCODE -ne 0) { throw "portable zip failed" }
+Get-Item $pzip | Select-Object Name, @{n='MB';e={[int]($_.Length/1MB)}}

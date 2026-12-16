@@ -32,7 +32,13 @@ from version import VERSION
 
 APP_DIR = Path(__file__).resolve().parent
 FROZEN = getattr(sys, "frozen", False)
-if FROZEN:  # 安裝版：設定與模型放使用者資料夾，錄音預設放「文件\會議錄音」
+EXE_DIR = Path(sys.executable).resolve().parent
+# 隨身版：exe 旁邊有 portable.txt。設定、模型、錄音全部放在程式資料夾（隨身碟）裡，不寫入電腦
+PORTABLE = FROZEN and (EXE_DIR / "portable.txt").exists()
+if PORTABLE:
+    DATA_DIR = EXE_DIR / "data"
+    DEFAULT_OUT = EXE_DIR / "錄音"
+elif FROZEN:  # 安裝版：設定與模型放使用者資料夾，錄音預設放「文件\會議錄音」
     DATA_DIR = winpaths.data_dir()
     DEFAULT_OUT = winpaths.special_folder(winpaths.CSIDL_PERSONAL) / "會議錄音"
 else:
@@ -64,7 +70,7 @@ END_GRACE = 20          # 會議軟體放開麥克風且喇叭無聲幾秒後，
 SILENCE_STOP = 15 * 60  # 喇叭與麥克風都沒聲音幾秒後，保險起見自動停止
 SYS_SOUND = 0.01        # 喇叭聲音峰值超過此值視為「有聲音」（約 -40 dB）
 MIC_SOUND = 0.03        # 麥克風峰值超過此值視為「有人說話」（避開一般環境底噪）
-TITLE = f"會議錄音工具 v{VERSION}"
+TITLE = f"會議錄音工具 v{VERSION}" + ("（隨身版）" if PORTABLE else "")
 ICON_PATH = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "assets" / "icon.ico"
 
 
@@ -79,11 +85,25 @@ def load_config():
     cfg = {"output_dir": str(DEFAULT_OUT), "system": True, "mic": True,
            "screen": False, "auto_transcribe": True, "model": "small", "lang": "中文",
            "mic_name": "", "auto_meeting": True, "send_frames": True}
+    if PORTABLE:   # 到客戶端錄螢幕操作：預設錄螢幕、不自動偵測會議
+        cfg.update(screen=True, auto_meeting=False)
     try:
         cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
     except Exception:
         pass
+    if PORTABLE and not Path(cfg["output_dir"]).is_absolute():
+        cfg["output_dir"] = str(EXE_DIR / cfg["output_dir"])   # 隨身碟換電腦磁碟代號會變，存相對路徑
     return cfg
+
+
+def portable_path(p):
+    """隨身版：程式資料夾內的路徑存成相對路徑，換電腦（磁碟代號不同）也找得到。"""
+    if PORTABLE:
+        try:
+            return str(Path(p).resolve().relative_to(EXE_DIR))
+        except ValueError:
+            pass
+    return str(p)
 
 
 def fmt_time(sec):
@@ -194,8 +214,12 @@ class App:
             "保險機制：喇叭和麥克風都連續 15 分鐘沒聲音也會自動停止（手動開始的錄製也適用）。\n"
             "程式要開著才偵測得到。").pack(side="left")
         self.boot_var = tk.BooleanVar(value=winpaths.startup_shortcut().exists())
-        tip(ttk.Checkbutton(row, text="開機時自動開啟", variable=self.boot_var, command=self.toggle_startup),
-            "開機後自動開啟並縮小到工作列，等會議開始就自動錄。").pack(side="left", padx=10)
+        boot = tip(ttk.Checkbutton(row, text="開機時自動開啟", variable=self.boot_var, command=self.toggle_startup),
+                   "開機後自動開啟並縮小到工作列，等會議開始就自動錄。" +
+                   ("\n隨身版不提供（隨身碟拔掉後捷徑會失效，也不該在客戶電腦留下設定）。" if PORTABLE else ""))
+        boot.pack(side="left", padx=10)
+        if PORTABLE:
+            boot.state(["disabled"])
 
         # ---- 錄製清單 ----
         box = ttk.LabelFrame(root, text="會議清單")
@@ -298,7 +322,8 @@ class App:
                         auto_transcribe=self.auto_var.get(), model=self.model_combo.get(),
                         lang=self.lang_combo.get(), mic_name=self.mic_combo.get(),
                         auto_meeting=self.meet_var.get(), send_frames=self.frames_var.get())
-        CONFIG_PATH.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        cfg = dict(self.cfg, output_dir=portable_path(self.cfg["output_dir"]))
+        CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     @property
     def busy(self):
