@@ -97,7 +97,7 @@ class Long(unittest.TestCase):
         self.assertEqual(tried, [], "斷網時不應該嘗試連線")
         lines = [(int(h) * 3600 + int(m) * 60 + int(s), x) for h, m, s, x in
                  re.findall(r"\[(\d+):(\d+):(\d+)\] (.*)", (folder / "transcript.txt").read_text(encoding="utf-8"))]
-        missing = [s for s, _ in said if not any(s - 3 <= t <= s + 4 for t, _ in lines)]
+        missing = [s for s, _ in said if not any(abs(t - s) <= 2 for t, _ in lines)]      # 時間誤差 2 秒內才算找到
         starts = "接下來說明"
         cut = [x for _, x in lines if starts in x]
         extra = [(t, x) for t, x in lines if not any(s - 3 <= t <= s + (14 if x0 == LONG else 5) for s, x0 in said)]

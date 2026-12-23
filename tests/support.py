@@ -109,6 +109,10 @@ class AppCase(unittest.TestCase):
         root = tk.Toplevel(_TK)
         root.withdraw()
         root.iconify = lambda: None
+        self.clipboard = []                  # 假剪貼簿：不可以蓋掉使用者正在複製的東西
+        root.clipboard_clear = self.clipboard.clear
+        root.clipboard_append = self.clipboard.append
+        root.clipboard_get = lambda: "".join(self.clipboard)
         return app_module.App(root)
 
     def tearDown(self):

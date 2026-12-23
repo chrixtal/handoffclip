@@ -21,11 +21,15 @@ for _name in ("stdout", "stderr"):
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
 import about
+import dialogs
 import editor
 import finalize
+import hotkey
 import keyframes
+import markers
 import meetwatch
 import monitor_ui
+import notes_ui
 import recorder
 import session
 import transcribe
@@ -89,7 +93,8 @@ def set_icon(win):
 def load_config():
     cfg = {"output_dir": str(DEFAULT_OUT), "system": True, "mic": True,
            "screen": False, "auto_transcribe": True, "model": "small", "lang": "中文",
-           "mic_name": "", "auto_meeting": True, "send_frames": True}
+           "mic_name": "", "auto_meeting": True, "send_frames": True,
+           "local_only": False, "mark_before": markers.BEFORE, "mark_after": markers.AFTER, "mark_key": hotkey.DEFAULT}
     if PORTABLE:   # 到客戶端錄螢幕操作：預設錄螢幕、不自動偵測會議
         cfg.update(screen=True, auto_meeting=False)
     try:
@@ -133,6 +138,9 @@ class App:
         self.silence = None        # 「還要繼續錄嗎」提示視窗
         self.silence_since = 0.0   # 提示開始倒數的時間
         self.alerts_seen = 0       # 已顯示過幾則錄製異常
+        self.hotkey = None         # 標記快速鍵，只在錄製期間註冊
+        self.marks = 0             # 這一場已標記幾個
+        self.working = []          # 背景工作正在讀寫的會議資料夾
         self.poll_n = 0
         if not PROMPT_PATH.exists():
             PROMPT_PATH.write_text(DEFAULT_PROMPT, encoding="utf-8")
@@ -144,12 +152,15 @@ class App:
         set_icon(root)
         self.had_config = CONFIG_PATH.exists()
         menubar = tk.Menu(root)
+        setm = tk.Menu(menubar, tearoff=0)
+        setm.add_command(label="標記設定（前後秒數、快速鍵）…", command=self.mark_settings)
+        menubar.add_cascade(label="設定", menu=setm)
         helpm = tk.Menu(menubar, tearoff=0)
         helpm.add_command(label="本版更新內容", command=lambda: about.show_whats_new(root))
-        helpm.add_command(label="完整更版紀錄（GitHub）", command=lambda: webbrowser.open(about.CHANGELOG_URL))
-        helpm.add_command(label="使用說明與原始碼（GitHub）", command=lambda: webbrowser.open(about.GITHUB_URL))
+        helpm.add_command(label="完整更版紀錄（GitHub）", command=lambda: self.open_web(about.CHANGELOG_URL))
+        helpm.add_command(label="使用說明與原始碼（GitHub）", command=lambda: self.open_web(about.GITHUB_URL))
         helpm.add_separator()
-        helpm.add_command(label="關於會議錄音工具", command=lambda: about.show_about(root))
+        helpm.add_command(label="關於會議錄音工具", command=lambda: about.show_about(root, self.open_web))
         menubar.add_cascade(label="說明", menu=helpm)
         root.config(menu=menubar)
         pad = dict(padx=12, pady=4)
@@ -199,9 +210,13 @@ class App:
         tip(self.rec_btn, "開始 / 停止錄製。停止後會自動合成檔案，並依設定轉逐字稿。")
         self.rec_btn.pack(side="left")
         self.pause_btn = tk.Button(row, text="⏸  暫停", font=("Microsoft JhengHei UI", 11), relief="flat", width=8, height=2,
-                                   bg="#eceff1", state="disabled", command=self.toggle_pause)
+                                   bg="#cfd8dc", state="disabled", command=self.toggle_pause)
         tip(self.pause_btn, "暫停期間完全不錄聲音和畫面，按「繼續」後接在同一個檔案裡。\n計時和標記都以錄到的內容為準，不含暫停的時間。")
         self.pause_btn.pack(side="left", padx=(6, 0))
+        self.mark_btn = tk.Button(row, text="⚑  標記", font=("Microsoft JhengHei UI", 11), relief="flat", width=8, height=2,
+                                  bg="#cfd8dc", state="disabled", command=self.add_mark)
+        tip(self.mark_btn, self._mark_help())
+        self.mark_btn.pack(side="left", padx=(6, 0))
         self.timer_var = tk.StringVar(value="00:00:00")
         tip(ttk.Label(row, textvariable=self.timer_var, font=("Consolas", 22)),
             "已錄製的時間（不含暫停）。").pack(side="left", padx=12)
@@ -284,6 +299,8 @@ class App:
         tip(ttk.Button(row, text="擷取關鍵畫面", command=self.keyframes_selected),
             f"從錄影中找出畫面有變化的時刻，每 4 個畫面拼成一張並標上時間，\n最多 {keyframes.DEFAULT_MAX_SHEETS} 張圖。"
             "送到 AI 時一起附上，可辨識發言者、簡報內容，又比直接上傳影片省很多 token。").pack(side="left")
+        tip(ttk.Button(row, text="會議紀錄", command=self.open_notes),
+            "把你標記過的地方整理成決議、待辦、問題，輸出 HTML 和 Markdown。\n在這台電腦上完成，不經過 AI，沒有網路也能用。").pack(side="left", padx=4)
         tip(ttk.Button(row, text="開啟資料夾", command=self.open_folder),
             "在檔案總管開啟選取的會議資料夾。").pack(side="right")
         tip(ttk.Button(row, text="重新命名", command=self.rename_selected),
@@ -294,13 +311,17 @@ class App:
         row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=(2, 6))
         send_tip = ("複製「提示詞＋逐字稿」並開啟 {}，在輸入框按 Ctrl+V 貼上即可。\n"
                     "有關鍵畫面時會同時開啟圖片資料夾，把圖片拖進對話框一起送出。")
-        tip(ttk.Button(row, text="送到 Claude", command=lambda: self.send("Claude")),
-            send_tip.format("Claude")).pack(side="left")
-        tip(ttk.Button(row, text="送到 ChatGPT", command=lambda: self.send("ChatGPT")),
-            send_tip.format("ChatGPT")).pack(side="left", padx=4)
+        self.send_btns = [tip(ttk.Button(row, text=f"送到 {site}", command=lambda s=site: self.send(s)), send_tip.format(site))
+                          for site in SITES]
+        for b in self.send_btns:
+            b.pack(side="left", padx=(0, 4))
         self.frames_var = tk.BooleanVar(value=self.cfg["send_frames"])
         tip(ttk.Checkbutton(row, text="附上關鍵畫面", variable=self.frames_var, command=self.save_config),
             "有錄影的會議，送出時一併附上關鍵畫面拼貼圖（還沒擷取的話會先擷取）。").pack(side="left", padx=8)
+        self.local_var = tk.BooleanVar(value=self.cfg["local_only"])
+        tip(ttk.Checkbutton(row, text="僅本機模式", variable=self.local_var, command=self.apply_local_only),
+            "處理機密會議時勾選：不開啟任何外部網站、不把逐字稿複製到剪貼簿、不下載語音模型。\n"
+            "錄製、轉逐字稿、標記、問題單、會議紀錄都照常使用。").pack(side="right")
 
         # ---- 狀態列 ----
         row = ttk.Frame(root); row.pack(fill="x", padx=12)
@@ -312,6 +333,7 @@ class App:
         self.status_var = tk.StringVar(value="就緒")
         ttk.Label(root, textvariable=self.status_var, anchor="w", wraplength=int(610 * s)).pack(fill="x", padx=12, pady=(2, 8))
 
+        self.apply_local_only(save=False)
         self.refresh_list()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self.tick)
@@ -350,9 +372,27 @@ class App:
         self.cfg.update(system=self.sys_var.get(), mic=self.mic_var.get(), screen=self.scr_var.get(),
                         auto_transcribe=self.auto_var.get(), model=self.model_combo.get(),
                         lang=self.lang_combo.get(), mic_name=self.mic_combo.get(),
-                        auto_meeting=self.meet_var.get(), send_frames=self.frames_var.get())
+                        auto_meeting=self.meet_var.get(), send_frames=self.frames_var.get(), local_only=self.local_var.get())
         cfg = dict(self.cfg, output_dir=portable_path(self.cfg["output_dir"]))
         CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def apply_local_only(self, save=True):
+        """僅本機模式：不開外部網站、不複製全文、不下載模型。"""
+        on = self.local_var.get()
+        transcribe.OFFLINE = on
+        for b in self.send_btns:
+            b.state(["disabled"] if on else ["!disabled"])
+        if save:
+            self.save_config()
+            self.status("僅本機模式：不會開啟外部網站、複製逐字稿或下載模型" if on else "已關閉僅本機模式")
+
+    def open_web(self, url):
+        """程式裡所有開啟外部網站的動作都經過這裡。"""
+        if self.local_var.get():
+            messagebox.showinfo("僅本機模式", f"目前是僅本機模式，不開啟外部網站。\n\n需要的話請自行輸入網址：\n{url}")
+            return False
+        webbrowser.open(url)
+        return True
 
     @property
     def busy(self):
@@ -480,11 +520,57 @@ class App:
         self.alerts_seen = 0
         self.show_alert("")
         self.pause_btn.config(text="⏸  暫停", state="normal")
+        self.marks = 0
+        self.mark_btn.config(text="⚑  標記", state="normal")
+        try:      # 記下按鍵當下的位置再交給主執行緒，主視窗忙碌時也不會差幾秒
+            self.hotkey = hotkey.Hotkey(self.cfg["mark_key"], lambda: self.q.put(("mark", rec, rec.elapsed())))
+            note = "" if self.hotkey.ok else f"。快速鍵 {self.hotkey.label} 被其他程式占用，請用「標記」按鈕"
+        except ValueError:
+            self.hotkey, note = None, "。快速鍵設定有誤，請到「設定」修改"
         self.save_config()
         self.rec_btn.config(text="■  停止錄製", bg="#37474f", activebackground="#102027")
         how = f"偵測到 {auto_name} 會議，自動錄製中" if auto_name else "錄製中"
-        self.status(f"{how} → {folder.name}", 0)
+        self.status(f"{how} → {folder.name}{note}", 0)
         return True
+
+    # ---------- 標記 ----------
+    def _mark_help(self):
+        return (f"有重要的事就按一下，記住前 {self.cfg['mark_before']:g} 秒到後 {self.cfg['mark_after']:g} 秒。\n"
+                f"視窗縮小時按 {self.cfg['mark_key']} 也可以。錄完在「檢視 / 剪輯」補上內容、開問題單，或整理成會議紀錄。")
+
+    def add_mark(self, rec=None, at=None):
+        by_key = at is not None
+        rec = rec or self.rec
+        if not rec or rec is not self.rec:
+            return
+        m = markers.new(session.ms(rec.elapsed() if at is None else at), self.cfg["mark_before"], self.cfg["mark_after"])
+        try:
+            markers.add(rec.folder, m)
+        except OSError as e:
+            self.show_alert(f"⚠ 標記沒有存成功：{e}")
+            return
+        self.marks += 1
+        self.mark_btn.config(text=f"⚑  標記 {self.marks}")
+        text = f"已標記 {finalize.clock(m['at_ms'])}（第 {self.marks} 個）"
+        self.status(text)
+        if by_key:       # 用快速鍵時主視窗通常不在前面，另外給提示
+            monitor_ui.Toast(self.root, "⚑ " + text)
+
+    def mark_settings(self):
+        r = dialogs.MarkSettings(self.root, self.cfg["mark_before"], self.cfg["mark_after"], self.cfg["mark_key"]).show()
+        if r:
+            self.cfg["mark_before"], self.cfg["mark_after"], self.cfg["mark_key"] = r
+            self.save_config()
+            self.mark_btn.tooltip.text = self._mark_help()
+            self.status("標記設定已儲存" + ("，快速鍵從下一場開始生效" if self.rec else ""))
+
+    def open_notes(self):
+        folder = self.selected()
+        if folder:
+            if self.rec and self.rec.folder == folder:
+                messagebox.showinfo("會議錄音工具", "這場會議正在錄製中，停止錄製後再整理會議紀錄。")
+                return
+            notes_ui.NotesWindow(self.root, folder)
 
     def stop_record(self, reason=None):
         rec, self.rec = self.rec, None
@@ -494,11 +580,18 @@ class App:
         self.rec_btn.config(text="●  開始錄製", bg="#c62828", activebackground="#8e0000")
         self.sys_meter["value"] = self.mic_meter["value"] = 0
         self.pause_btn.config(text="⏸  暫停", state="disabled")
+        self.mark_btn.config(text="⚑  標記", state="disabled")
+        self.release_hotkey()
         self.close_silence()
         self.show_alert("")
         self.status((reason + "，" if reason else "") + "合成檔案中…")
         auto = self.auto_var.get()
-        self.run_bg(lambda: self._finish(rec, auto))
+        self.run_bg(lambda: self._finish(rec, auto), rec.folder)
+
+    def release_hotkey(self):
+        if self.hotkey:
+            self.hotkey.stop()
+            self.hotkey = None
 
     def toggle_pause(self):
         """暫停 / 繼續。開關裝置要一點時間，放背景做；聲音和畫面在按下的當下就截止。"""
@@ -636,7 +729,7 @@ class App:
                 self._after_media(folder, out, auto)
             if failed:
                 raise RuntimeError("有錄製無法復原，原始片段都還在：\n\n" + "\n".join(failed))
-        self.run_bg(job)
+        self.run_bg(job, *folders)
 
     def show_record_info(self):
         folder = self.selected()
@@ -726,7 +819,7 @@ class App:
             sheets = self._keyframes(folder)
             self.q.put(("call", lambda: os.startfile(folder / keyframes.OUT_DIR)))
             self.q.put(("status", f"關鍵畫面完成：{len(sheets)} 張拼貼圖（已開啟資料夾）", 1.0))
-        self.run_bg(job)
+        self.run_bg(job, folder)
 
     # ---------- 逐字稿 ----------
     def _transcribe(self, folder):
@@ -751,12 +844,15 @@ class App:
             self._transcribe(folder)
             if then:
                 self.q.put(("call", then))
-        self.run_bg(job)
+        self.run_bg(job, folder)
 
     # ---------- 送到 AI ----------
     def send(self, site):
         folder = self.selected()
         if not folder:
+            return
+        if self.local_var.get():
+            messagebox.showinfo("僅本機模式", "目前是僅本機模式，不會複製逐字稿，也不會開啟外部網站。\n要交給 AI 整理時，請先取消勾選「僅本機模式」。")
             return
         need_text = not (folder / "transcript.txt").exists()
         need_frames = (self.frames_var.get() and self.video_of(folder) is not None
@@ -767,7 +863,7 @@ class App:
         if self._blocked():
             return
         todo = "、".join(x for x, n in (("轉逐字稿", need_text), ("擷取關鍵畫面", need_frames)) if n)
-        if not messagebox.askyesno("會議錄音工具", f"這場會議要先{todo}，要現在開始嗎？\n（完成後會自動開啟 {site}）"):
+        if not messagebox.askyesno("會議錄音工具", f"這場會議要先{todo}，要現在開始嗎？\n（完成後會先讓你確認，再開啟 {site}）"):
             return
 
         def job():
@@ -776,19 +872,29 @@ class App:
             if need_text:
                 self._transcribe(folder)
             self.q.put(("call", lambda: self._send(site, folder)))
-        self.run_bg(job)
+        self.run_bg(job, folder)
 
     def _send(self, site, folder):
+        if self.local_var.get():        # 轉逐字稿期間才勾選僅本機模式：不可以再往下做
+            self.status("僅本機模式：已停止交給 AI 的動作，沒有複製任何內容", 0)
+            return
         prompt = PROMPT_PATH.read_text(encoding="utf-8").strip()
         transcript = (folder / "transcript.txt").read_text(encoding="utf-8").strip()
         sheets, index = keyframes.existing(folder) if self.frames_var.get() else ([], "")
         note = keyframes.prompt_note(sheets, index) if sheets else ""
         text = (f"{prompt}{note}\n\n會議：{folder.name}\n\n===== 逐字稿開始 =====\n{transcript}\n"
                 "===== 逐字稿結束 =====")
+        how = dialogs.Handoff(self.root, site, len(text), len(sheets)).show()
+        if not how:
+            self.status("已取消，沒有複製任何內容", 0)
+            return
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
         self.root.update()
-        webbrowser.open(SITES[site])
+        if how == "copy":
+            self.status(f"提示詞＋逐字稿已複製（{len(text):,} 字），只在這台電腦的剪貼簿，還沒有傳出去", 0)
+            return
+        self.open_web(SITES[site])
         msg = f"提示詞＋逐字稿已複製（{len(text):,} 字）。在 {site} 的輸入框按 Ctrl+V 貼上"
         if sheets:
             os.startfile(folder / keyframes.OUT_DIR)
@@ -833,10 +939,19 @@ class App:
 
     # ---------- 其他 ----------
     def open_editor(self):
+        """轉逐字稿時也能開（可以先看畫面、開問題單），只有剪短原始檔會被擋下。"""
         folder = self.selected()
-        if not folder or self._blocked():
+        if not folder:
             return
-        editor.Editor(self.root, folder, on_saved=lambda f: self.refresh_list(select=f))
+        if self.rec:
+            messagebox.showinfo("會議錄音工具", "目前正在錄製，停止後再開啟，以免試聽的聲音被錄進去。")
+            return
+        if finalize.raw_files(folder):
+            messagebox.showinfo("會議錄音工具", "這場會議還在合成檔案，請稍候。" if folder in self.working
+                                else "這場會議沒有正常結束，請先按右鍵「復原錄製」。")
+            return
+        editor.Editor(self.root, folder, on_saved=lambda f: self.refresh_list(select=f), locked=lambda: folder in self.working,
+                      mark_span=(self.cfg["mark_before"], self.cfg["mark_after"]))
 
     def open_folder(self):
         sel = self.listbox.curselection()
@@ -871,8 +986,9 @@ class App:
             return True
         return False
 
-    def run_bg(self, fn):
+    def run_bg(self, fn, *folders):
         self.jobs += 1
+        self.working += folders
 
         def wrap():
             try:
@@ -880,7 +996,7 @@ class App:
             except Exception as e:
                 self.q.put(("error", str(e)))
             finally:
-                self.q.put(("done",))
+                self.q.put(("done", folders))
         threading.Thread(target=wrap, daemon=True).start()
 
     def tick(self):
@@ -918,8 +1034,12 @@ class App:
                     messagebox.showerror("會議錄音工具", msg[1])
                 elif msg[0] == "call":
                     msg[1]()
+                elif msg[0] == "mark":
+                    self.add_mark(msg[1], msg[2])
                 elif msg[0] == "done":
                     self.jobs -= 1
+                    for f in msg[1]:
+                        self.working.remove(f)
                     if not self.jobs:
                         self.pct_var.set("")
         except queue.Empty:
@@ -937,6 +1057,7 @@ class App:
                 rec.stop()
             except Exception as e:
                 messagebox.showerror("會議錄音工具", str(e))
+            self.release_hotkey()
         elif self.busy and not messagebox.askyesno("會議錄音工具", "還有工作在處理中（合成或轉逐字稿），確定要關閉嗎？"):
             return
         self.save_config()

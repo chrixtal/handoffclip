@@ -13,6 +13,8 @@ from tkinter import filedialog, messagebox, ttk
 import numpy as np
 import pyaudiowpatch as pyaudio
 
+import marker_ui
+import markers
 import session
 from recorder import FFMPEG, NO_WINDOW
 from tooltip import tip
@@ -151,6 +153,8 @@ def trim_folder(folder, start, end, progress=None, backup=True, precise=False):
         if backup and not (bdir / meta.name).exists():
             shutil.copy2(meta, bdir / meta.name)
         session.update(folder, lambda m: session.crop(m, session.ms(start), session.ms(end)))
+    import issue
+    issue.shift(folder, session.ms(start), session.ms(end), bdir if backup else None)
     for c in ("_waveform.npy", ENV_CACHE):
         (folder / c).unlink(missing_ok=True)
     kf = folder / "keyframes"
@@ -307,10 +311,11 @@ class SaveDialog(tk.Toplevel):
 
 # ---------------- 主視窗 ----------------
 class Editor(tk.Toplevel):
-    def __init__(self, master, folder, on_saved=None):
+    def __init__(self, master, folder, on_saved=None, locked=None, mark_span=(markers.BEFORE, markers.AFTER)):
         super().__init__(master)
         self.folder = Path(folder)
         self.on_saved = on_saved
+        self.locked = locked or (lambda: False)      # 這場會議正在轉逐字稿等處理時，不可剪掉原始檔
         self.title(f"檢視 / 剪輯 — {self.folder.name}")
         s = self.winfo_fpixels("1i") / 96.0
         self.geometry(f"{int(980 * s)}x{int(700 * s)}")
@@ -332,11 +337,20 @@ class Editor(tk.Toplevel):
         self._redraw_job = None
         self._photo = None
 
-        self.preview = ttk.Label(self, anchor="center", text="")
-        self.preview.pack(fill="both", expand=True, padx=10, pady=(8, 2))
+        top = ttk.Frame(self)
+        self.top = top
+        self.panel = marker_ui.MarkerPanel(top, self, *mark_span)
+        self.panel.pack(side="right", fill="y", padx=(8, 0))
+        self.preview = ttk.Label(top, anchor="center", text="")
+        self.preview.pack(side="left", fill="both", expand=True)
+
+        # 下面的波形與按鈕先排，視窗縮小時壓縮的是畫面預覽，不會把按鈕擠掉
+        foot = ttk.Frame(self)
+        foot.pack(side="bottom", fill="x")
+        top.pack(side="top", fill="both", expand=True, padx=10, pady=(8, 2))
 
         # 縮放列
-        row = ttk.Frame(self); row.pack(fill="x", padx=10, pady=(4, 0))
+        row = ttk.Frame(foot); row.pack(fill="x", padx=10, pady=(4, 0))
         ttk.Label(row, text="顯示範圍").pack(side="left")
         tip(ttk.Button(row, text="全段", width=5, command=self.view_all), "顯示整場錄音。").pack(side="left", padx=(6, 1))
         tip(ttk.Button(row, text="選取範圍", width=8, command=self.view_selection),
@@ -350,22 +364,23 @@ class Editor(tk.Toplevel):
         self.view_var = tk.StringVar()
         ttk.Label(row, textvariable=self.view_var, foreground="#555").pack(side="right")
 
-        self.canvas = tk.Canvas(self, height=int(160 * s), bg="white", highlightthickness=1,
+        self.canvas = tk.Canvas(foot, height=int(160 * s), bg="white", highlightthickness=1,
                                 highlightbackground="#bbb", cursor="hand2")
         self.canvas.pack(fill="x", padx=10, pady=(4, 0))
         tip(self.canvas, "點一下跳到該處；拖曳綠線 = 起點、紅線 = 終點。\n"
                          "滾輪：放大 / 縮小（以滑鼠位置為中心）　Shift＋滾輪：左右移動\n"
-                         "鍵盤：← → 移動 1 秒，Shift＋← → 移動 0.1 秒，空白鍵 播放 / 停止，[ ] 設定起點 / 終點")
+                         "鍵盤：← → 移動 1 秒，Shift＋← → 移動 0.1 秒，空白鍵 播放 / 停止，[ ] 設定起點 / 終點，M 加標記\n"
+                         "紫旗 = 標記，紅底 = 沒錄到，灰色虛線 = 暫停")
         self.canvas.bind("<Configure>", lambda e: self._schedule_redraw())
         self.canvas.bind("<Button-1>", self._press)
         self.canvas.bind("<B1-Motion>", self._motion)
         self.canvas.bind("<ButtonRelease-1>", self._release)
         self.canvas.bind("<MouseWheel>", self._wheel)
         self.canvas.bind("<Shift-MouseWheel>", self._wheel_pan)
-        self.scroll = ttk.Scrollbar(self, orient="horizontal", command=self._scrollbar)
+        self.scroll = ttk.Scrollbar(foot, orient="horizontal", command=self._scrollbar)
         self.scroll.pack(fill="x", padx=10)
 
-        row = ttk.Frame(self); row.pack(fill="x", padx=10, pady=(6, 2))
+        row = ttk.Frame(foot); row.pack(fill="x", padx=10, pady=(6, 2))
         self.play_btn = tip(ttk.Button(row, text="▶ 播放", width=9, command=self.toggle_play),
                             "從目前位置（橘線）開始播放 / 停止。快捷鍵：空白鍵")
         self.play_btn.pack(side="left")
@@ -377,7 +392,7 @@ class Editor(tk.Toplevel):
         ttk.Label(row, text="  目前位置").pack(side="left")
         ttk.Label(row, textvariable=self.pos_var, font=("Consolas", 14, "bold")).pack(side="left", padx=4)
 
-        row = ttk.Frame(self); row.pack(fill="x", padx=10, pady=4)
+        row = ttk.Frame(foot); row.pack(fill="x", padx=10, pady=4)
         self.start_var, self.end_var = tk.StringVar(), tk.StringVar()
         ttk.Label(row, text="起點", foreground="#2e7d32").pack(side="left")
         e1 = tip(ttk.Entry(row, textvariable=self.start_var, width=11, font=("Consolas", 11)),
@@ -397,7 +412,7 @@ class Editor(tk.Toplevel):
         self.len_var = tk.StringVar()
         ttk.Label(row, textvariable=self.len_var).pack(side="left", padx=12)
 
-        row = ttk.Frame(self); row.pack(fill="x", padx=10, pady=(2, 4))
+        row = ttk.Frame(foot); row.pack(fill="x", padx=10, pady=(2, 4))
         self.save_btn = tip(ttk.Button(row, text="✂ 儲存剪輯…", command=self.save),
                             "選擇要「另存成新的片段」或「直接修改原始檔」。")
         self.save_btn.pack(side="left")
@@ -405,13 +420,13 @@ class Editor(tk.Toplevel):
             "從起點開始播放，方便確認剪輯點。").pack(side="left", padx=6)
         ttk.Button(row, text="關閉", command=self.close).pack(side="right")
         self.status_var = tk.StringVar()
-        ttk.Label(self, textvariable=self.status_var, foreground="#555", anchor="w",
+        ttk.Label(foot, textvariable=self.status_var, foreground="#555", anchor="w",
                   wraplength=int(940 * s)).pack(fill="x", padx=10, pady=(0, 8))
 
         for seq, fn in (("<Left>", lambda e: self._key_seek(e, -1)), ("<Right>", lambda e: self._key_seek(e, 1)),
                         ("<Shift-Left>", lambda e: self._key_seek(e, -0.1)), ("<Shift-Right>", lambda e: self._key_seek(e, 0.1)),
                         ("<space>", self._key_play), ("<bracketleft>", lambda e: self._key_set(e, "start")),
-                        ("<bracketright>", lambda e: self._key_set(e, "end"))):
+                        ("<bracketright>", lambda e: self._key_set(e, "end")), ("m", self._key_mark), ("M", self._key_mark)):
             self.bind(seq, fn)
 
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -434,6 +449,7 @@ class Editor(tk.Toplevel):
             self.close()
             return
         self.meta = session.load(self.folder)
+        self.panel.reload()
         self.start, self.end, self.cursor = 0.0, self.duration, 0.0
         self.v0, self.v1 = 0.0, self.duration
         self.env = None
@@ -597,6 +613,23 @@ class Editor(tk.Toplevel):
             if 0 <= x <= w:
                 c.create_line(x, 0, x, h - 16, fill="#757575", dash=(4, 3))
                 c.create_text(x + 4, h - 30, text="暫停", anchor="w", fill="#616161", font=(FONT, 8))
+        for m in self.meta["markers"]:
+            x = self.t2x(m["at_ms"] / 1000)
+            if 0 <= x <= w:
+                c.create_line(x, 0, x, h - 16, fill="#6a1b9a")
+                c.create_polygon(x, 0, x + 11, 5, x, 10, fill="#6a1b9a")
+
+    def reload_meta(self):
+        self.meta = session.load(self.folder)
+        self.redraw()
+
+    def show_span(self, start, end, note=""):
+        """選取 start～end 並放大；note 說明有沒有被頭尾截短。"""
+        self.start, self.end = 0.0, self.duration
+        self.set_range(end=end)
+        self.set_range(start=start)
+        self.view_selection()
+        self.status_var.set(f"已選取 {fmt_p(start)} ～ {fmt_p(end)}" + (f"。{note}" if note else "") + "。可以試聽，或按「儲存剪輯」另存。")
 
     def draw_overlay(self):
         c = self.canvas
@@ -660,6 +693,11 @@ class Editor(tk.Toplevel):
     def _key_play(self, e):
         if not self._typing():
             self.toggle_play()
+            return "break"
+
+    def _key_mark(self, e):
+        if not self._typing():
+            self.panel.add()
             return "break"
 
     def _key_set(self, e, which):
@@ -747,6 +785,11 @@ class Editor(tk.Toplevel):
         self.save_btn.state(["disabled"])
         start, end = self.start, self.end
         mode, arg, precise = dlg.result
+        if mode == "inplace" and self.locked():
+            self.busy = False
+            self.save_btn.state(["!disabled"])
+            messagebox.showinfo("檢視 / 剪輯", "這場會議正在轉逐字稿或處理中，完成後才能直接修改原始檔。\n可以先用「另存成新的片段」。", parent=self)
+            return
         report = lambda f, m: self.q.put(("status", m + ("（影片精準剪輯中，請稍候）" if precise and self.video else "")))
 
         def run():

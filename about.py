@@ -34,9 +34,9 @@ def _plain(md):
     return md
 
 
-def _link(parent, text, url):
+def _link(parent, text, url, open_url=webbrowser.open):
     lbl = tk.Label(parent, text=text, fg="#1565c0", cursor="hand2", font=(FONT, 10, "underline"))
-    lbl.bind("<Button-1>", lambda e: webbrowser.open(url))
+    lbl.bind("<Button-1>", lambda e: open_url(url))
     return lbl
 
 
@@ -89,7 +89,7 @@ def show_whats_new(master, first_time=False):
     return win
 
 
-def show_about(master):
+def show_about(master, open_url=webbrowser.open):
     win = _dialog(master, f"關於 {APP_NAME}")
     f = ttk.Frame(win, padding=20)
     f.pack()
@@ -103,7 +103,7 @@ def show_about(master):
         "• 關鍵畫面拼貼圖，省 token 又保留畫面資訊\n\n"
         "授權：GNU AGPL-3.0-or-later（第三方元件見 THIRD_PARTY_NOTICES.md）\n"
         "原始碼、使用說明、問題回報：")).pack(anchor="w", pady=(8, 2))
-    _link(f, GITHUB_URL, GITHUB_URL).pack(anchor="w")
+    _link(f, GITHUB_URL, GITHUB_URL, open_url).pack(anchor="w")
     row = ttk.Frame(f)
     row.pack(fill="x", pady=(16, 0))
     ttk.Button(row, text="本版更新內容", command=lambda: (win.destroy(), show_whats_new(master))).pack(side="left")

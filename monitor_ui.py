@@ -76,3 +76,17 @@ class SilencePrompt(tk.Toplevel):
             self.msg.config(text="偵測到你正在使用電腦，不會自動停止。")
         else:
             self.msg.config(text=f"沒有回應的話，約 {max(1, round(seconds / 60))} 分鐘後自動停止並存檔。")
+
+
+class Toast(tk.Toplevel):
+    """右下角短暫的小提示：不搶焦點、不會被錄進影片。"""
+
+    def __init__(self, master, text, ms=1600):
+        super().__init__(master)
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        tk.Label(self, text=text, bg="#263238", fg="white", font=(FONT, 11), padx=16, pady=10).pack()
+        self.update_idletasks()
+        self.geometry(f"+{self.winfo_screenwidth() - self.winfo_reqwidth() - 24}+{self.winfo_screenheight() - self.winfo_reqheight() - 90}")
+        hide_from_capture(self)
+        self.after(ms, self.destroy)

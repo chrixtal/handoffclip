@@ -51,5 +51,5 @@ class Tooltip:
 
 def tip(widget, text):
     """幫 widget 加上說明，回傳 widget 本身方便串接。"""
-    Tooltip(widget, text)
+    widget.tooltip = Tooltip(widget, text)      # 內容會變的說明，之後可改 widget.tooltip.text
     return widget

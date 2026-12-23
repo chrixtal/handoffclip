@@ -20,6 +20,8 @@ SEARCH = 10 * SR         # 在切點前後 10 秒內找最安靜處
 MODELS_DIR = Path(__file__).resolve().parent / "models"
 MODEL_FILES = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
 
+OFFLINE = False          # 僅本機模式：沒有模型時不下載，直接說明
+
 _model = None
 _model_name = None
 
@@ -54,6 +56,9 @@ def ensure_model(name, progress=None):
     except Exception:
         pass
 
+    if OFFLINE:
+        raise RuntimeError(f"這台電腦還沒有語音模型 {name}。目前是僅本機模式，不會連網下載；"
+                           "請改選已經有的模型，或先取消「僅本機模式」下載一次。")
     import huggingface_hub
 
     repo = _MODELS[name]
@@ -122,6 +127,24 @@ def _split_points(pcm):
     return points
 
 
+PAD = 0.4                # 語音偵測會在每段人聲前後各多留 0.4 秒
+
+
+def _speech_parts(audio):
+    """人聲區段 [(起, 訖)]（秒），和辨識時剪掉靜音用的是同一套設定。"""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    return [(c["start"] / SR, c["end"] / SR) for c in get_speech_timestamps(audio, VadOptions())]
+
+
+def _fix_start(start, end, parts):
+    """校正落在接點的句子。辨識前會剪掉靜音把人聲接在一起，還原時間時，剛好在接點上的句子起點
+    常被算到前一段的結尾，中間隔了一分鐘靜音就會早一分鐘。句子本身延伸到下一段，就以下一段的開頭為準。"""
+    for (_, stop), (next_start, _) in zip(parts, parts[1:]):
+        if stop - PAD - 0.2 <= start <= stop + 0.05 and end > next_start:
+            return next_start + PAD
+    return start
+
+
 def transcribe(media_path, out_path, model_name="small", language="zh", progress=None):
     """把音檔 / 影片轉成帶時間戳的逐字稿文字檔。progress(0~1 或 None, 訊息)。"""
     global _model, _model_name
@@ -161,13 +184,14 @@ def transcribe(media_path, out_path, model_name="small", language="zh", progress
                 except Exception:
                     convert = lambda s: s
             offset = a / SR
+            parts = _speech_parts(audio)
             for seg in segments:
                 text = seg.text.strip()
                 if not text:
                     continue
                 if convert:
                     text = convert(text)
-                out.write(f"[{_fmt(offset + seg.start)}] {text}\n")
+                out.write(f"[{_fmt(offset + _fix_start(seg.start, seg.end, parts))}] {text}\n")
                 out.flush()
                 _report(say, offset + seg.end, total, started)
             _report(say, b / SR, total, started)

@@ -15,7 +15,11 @@ from pathlib import Path
 import about
 import editor
 import finalize
+import hotkey
+import issue
 import keyframes
+import markers
+import notes
 import recorder
 import session
 import transcribe
@@ -88,6 +92,60 @@ def _record(app, d, say):
     say(f"C02 復原 ok：中斷前 {seconds:.1f}s，救回 聲音 {got[0]:.1f}s、畫面 {got[1]:.1f}s")
 
 
+def _docs(app, d, say):
+    """C04～C06：真的錄一小段，用快速鍵標記，輸出遮蔽過的問題單與會議紀錄，並打開相關視窗。"""
+    import ctypes
+    f = d / "2026-01-01_0900_自我檢查"
+    r = recorder.Recorder(f, system=True, mic=False, screen=True)
+    r.start()
+    key = hotkey.Hotkey("Ctrl+Alt+Shift+F11", lambda: markers.add(f, markers.new(session.ms(r.elapsed()), 2, 1, kind="待辦", text="示範事項")))
+    time.sleep(1.5)
+    pressed = session.ms(r.elapsed())
+    if key.ok:
+        for up in (0, 2):
+            for vk in (0x11, 0x12, 0x10, 0x7A):
+                ctypes.windll.user32.keybd_event(vk, 0, up, 0)
+    else:
+        say("  快速鍵被占用，改用程式直接標記")
+        markers.add(f, markers.new(session.ms(r.elapsed()), 2, 1, kind="待辦", text="示範事項"))
+    time.sleep(1.5)
+    key.stop()
+    r.stop()
+    marks = session.load(f)["markers"]
+    if len(marks) != 1 or not 0 <= marks[0]["at_ms"] - pressed <= 1000:
+        raise AssertionError(f"標記不對：按下時 {pressed}，{marks}")
+    say(f"C04 標記 ok：{marks[0]['at_ms'] / 1000:.1f}s")
+    data = dict(issue.new(f, marks[0]), steps="步驟一\n步驟二", boxes=[[0, 0, 0.5, 0.5]])
+    issue.save(f, data)
+    out, _ = issue.export(f, data)
+    names = sorted(p.name for p in out.iterdir())
+    from PIL import Image
+    with Image.open(out / "畫面.png") as img:
+        black = img.convert("RGB").crop((0, 0, img.width // 2, img.height // 2)).getextrema()
+    if names != ["問題單.html", "問題單.md", "畫面.png", "節錄.m4a"] or black != ((0, 0),) * 3 or not out.with_name(out.name + ".zip").exists():
+        raise AssertionError(f"問題單不對：{names} {black}")
+    say(f"C05 問題單 ok：{'、'.join(names)}，遮蔽區全黑，沒有附影片")
+    n = notes.export(f)
+    if "示範事項" not in (n / "會議紀錄.md").read_text(encoding="utf-8") or "待確認" not in (n / "會議紀錄.html").read_text(encoding="utf-8"):
+        raise AssertionError("會議紀錄內容不對")
+    say("C06 會議紀錄 ok")
+    import issue_ui
+    import notes_ui
+    root = tk.Tk()
+    root.withdraw()
+    shown = [editor.Editor(root, f), issue_ui.IssueWindow(root, f, issue.load_all(f)[0]), notes_ui.NotesWindow(root, f)]
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not (shown[0].env is not None and shown[1].img):
+        root.update()
+        time.sleep(0.02)
+    if not shown[1].img:
+        raise AssertionError("問題單視窗沒有載入畫面")
+    for w in shown[:2]:
+        w.close()
+    root.destroy()
+    say("視窗開啟 ok：檢視／剪輯、問題單、會議紀錄")
+
+
 class _Swap:
     """暫時換掉模組屬性，離開時復原。"""
 
@@ -102,6 +160,17 @@ class _Swap:
     def __exit__(self, *exc):
         for o, n, v in self.old:
             setattr(o, n, v)
+
+
+class _NoHotkey:
+    """自我檢查連錄很多場，不去搶使用者的快速鍵。"""
+    ok, label = True, ""
+
+    def __init__(self, *a):
+        pass
+
+    def stop(self):
+        pass
 
 
 def _names(app, d, say):
@@ -123,6 +192,7 @@ def _names(app, d, say):
                (app.messagebox, "showerror", lambda *a, **k: errors.append(a)),
                (app.messagebox, "showinfo", lambda *a, **k: None),
                (app.messagebox, "askyesno", lambda *a, **k: False),
+               (app.hotkey, "Hotkey", _NoHotkey),
                (app.meetwatch, "current_meeting", lambda: None),
                (app.meetwatch, "mic_busy_by_meeting_app", lambda: False)):
         tkroot = tk.Tk()
@@ -228,4 +298,4 @@ def _names(app, d, say):
         tkroot.destroy()
 
 
-PARTS = {"media": _media, "names": _names, "record": _record}
+PARTS = {"media": _media, "names": _names, "record": _record, "docs": _docs}
