@@ -6,6 +6,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import ttk
 
+from edition import ABOUT
 from version import APP_NAME, CHANGELOG_URL, GITHUB_URL, VERSION
 
 CHANGELOG = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "CHANGELOG.md"
@@ -101,7 +102,7 @@ def show_about(master, open_url=webbrowser.open):
         "• 語音辨識在本機進行，音檔不會上傳\n"
         "• 波形縮放剪輯、另存片段\n"
         "• 關鍵畫面拼貼圖，省 token 又保留畫面資訊\n\n"
-        "授權：GNU AGPL-3.0-or-later（第三方元件見 THIRD_PARTY_NOTICES.md）\n"
+        f"{ABOUT}\n"
         "原始碼、使用說明、問題回報：")).pack(anchor="w", pady=(8, 2))
     _link(f, GITHUB_URL, GITHUB_URL, open_url).pack(anchor="w")
     row = ttk.Frame(f)

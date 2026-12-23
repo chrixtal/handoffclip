@@ -3,13 +3,16 @@
 # 上一版的成品會先移到 dist\archive\v<版本>，不會直接刪掉。
 param(
     [string]$Python = ".\.venv\Scripts\python.exe",   # 也可以指定其他虛擬環境
-    [string]$SmallModel = "models\small"                # 內建到隨身版的語音模型；找不到就不內建
+    [string]$SmallModel = "models\small",               # 內建到隨身版的語音模型；找不到就不內建
+    [string]$Edition = "",                              # 接在成品檔名後面
+    [string[]]$ExtraArgs = @()                          # 額外的 PyInstaller 參數
 )
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $py = $Python
-$setup = "dist\會議錄音工具_安裝程式.exe"
-$port = "dist\會議錄音工具_隨身版"
+$name = "會議錄音工具$Edition"
+$setup = "dist\${name}_安裝程式.exe"
+$port = "dist\${name}_隨身版"
 $pzip = "$port.zip"
 $version = (Select-String -Path version.py -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
 
@@ -31,9 +34,14 @@ if ($old -ne $version) {
     --icon assets\icon.ico --add-data "assets;assets" --add-data "CHANGELOG.md;." `
     --collect-all ctranslate2 --collect-all onnxruntime --collect-all imageio_ffmpeg `
     --collect-data faster_whisper --collect-data opencc `
-    --exclude-module pytest --exclude-module IPython `
-    --log-level WARN app.py
+    --exclude-module pytest --exclude-module IPython --exclude-module av `
+    @ExtraArgs --log-level WARN app.py
 if ($LASTEXITCODE -ne 0) { throw "app build failed" }
+# 授權條款與第三方元件的授權全文要跟著成品走
+Copy-Item LICENSE dist\MeetingRecorder\LICENSE.txt
+Copy-Item THIRD_PARTY_NOTICES.md dist\MeetingRecorder\
+& $py tools\collect_licenses.py dist\MeetingRecorder\licenses
+if ($LASTEXITCODE -ne 0) { throw "collect licenses failed" }
 
 # 2) 準備隨身版資料夾：程式＋portable.txt＋內建 small 模型
 if (Test-Path $port) {
@@ -50,10 +58,10 @@ if (Test-Path "$SmallModel\model.bin") {
     New-Item -ItemType Directory -Force "$port\data\models" | Out-Null
     Copy-Item $SmallModel "$port\data\models\small" -Recurse
     Set-Content "$port\data\models\small\.complete" "" -Encoding ascii
-} else { Write-Warning "找不到 $SmallModel，隨身版第一次轉逐字稿需要上網下載模型" }
+} else { Write-Warning "找不到 $SmallModel，隨身版第一次轉逐字稿需要上網下載模型。要內建請先執行 tools\get_model.py small" }
 
 # 3) 隨身版 zip 與安裝程式互不相依，同時進行
-$zipJob = Start-Process $py -ArgumentList "tools\make_zip.py", $port, $pzip, "--root", "會議錄音工具_隨身版" -NoNewWindow -PassThru
+$zipJob = Start-Process $py -ArgumentList "tools\make_zip.py", $port, $pzip, "--root", "${name}_隨身版" -NoNewWindow -PassThru
 $null = $zipJob.Handle      # 先取得 handle，結束後才讀得到 ExitCode
 & $py tools\make_zip.py dist\MeetingRecorder build\payload.zip
 if ($LASTEXITCODE -ne 0) { throw "zip failed" }

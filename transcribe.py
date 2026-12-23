@@ -5,12 +5,18 @@
 """
 import os
 import subprocess
+import sys
 import threading
 import time
+import types
 from fnmatch import fnmatch
 from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")  # 用一般 HTTP 下載，才能看得到進度
+
+# faster-whisper 會匯入 PyAV 來解碼檔案；我們自己用 ffmpeg.exe 解碼再傳陣列進去，用不到它。
+# PyAV 附帶 GPL 的 libx264 / libx265，因此不打包進成品，這裡放一個空模組讓匯入通過。
+sys.modules.setdefault("av", types.ModuleType("av"))
 
 import numpy as np
 
@@ -145,6 +151,39 @@ def _fix_start(start, end, parts):
     return start
 
 
+GAP = 5                  # 同一行裡隔了這麼多秒的安靜，就拆成兩行
+
+
+def _pieces(start, end, parts):
+    """一行逐字稿如果跨過很長的安靜，回傳各段人聲 [(起, 訖)]；不需要拆時回傳空清單。"""
+    out = []
+    for a, b in parts:
+        a, b = max(a, start - PAD), min(b, end + PAD)
+        if b - a < 2 * PAD:
+            continue
+        if out and a - out[-1][1] <= GAP:
+            out[-1][1] = b
+        else:
+            out.append([a, b])
+    return out if len(out) > 1 else []
+
+
+def _lines(seg, audio, parts, opts):
+    """一段辨識結果 → [(秒, 文字)]。相隔很久的兩句話偶爾會被併成一行，這時各段分開重新辨識。"""
+    start = _fix_start(seg.start, seg.end, parts)
+    lines = []
+    for a, b in _pieces(start, seg.end, parts):
+        again, _ = _model.transcribe(audio[int(a * SR):int(b * SR)], **dict(opts, vad_filter=False))
+        text = "".join(s.text for s in again).strip()
+        if not text:
+            break
+        lines.append((max(start, a + PAD), text))
+    else:
+        if lines:
+            return lines
+    return [(start, seg.text.strip())]
+
+
 def transcribe(media_path, out_path, model_name="small", language="zh", progress=None):
     """把音檔 / 影片轉成帶時間戳的逐字稿文字檔。progress(0~1 或 None, 訊息)。"""
     global _model, _model_name
@@ -186,12 +225,9 @@ def transcribe(media_path, out_path, model_name="small", language="zh", progress
             offset = a / SR
             parts = _speech_parts(audio)
             for seg in segments:
-                text = seg.text.strip()
-                if not text:
-                    continue
-                if convert:
-                    text = convert(text)
-                out.write(f"[{_fmt(offset + _fix_start(seg.start, seg.end, parts))}] {text}\n")
+                for at, text in _lines(seg, audio, parts, opts):
+                    if text:
+                        out.write(f"[{_fmt(offset + at)}] {convert(text) if convert else text}\n")
                 out.flush()
                 _report(say, offset + seg.end, total, started)
             _report(say, b / SR, total, started)

@@ -33,6 +33,7 @@ import notes_ui
 import recorder
 import session
 import transcribe
+import extensions
 import winpaths
 from tooltip import tip
 from version import VERSION
@@ -79,7 +80,7 @@ SILENCE_WAIT = 5 * 60   # 提示後多久沒回應才自動停止（手動錄製
 SILENCE_SNOOZE = 45 * 60  # 手動錄製按「繼續錄製」後，多久之內不再問（無聲示範常常很長）
 SYS_SOUND = 0.01        # 喇叭聲音峰值超過此值視為「有聲音」（約 -40 dB）
 MIC_SOUND = 0.03        # 麥克風峰值超過此值視為「有人說話」（避開一般環境底噪）
-TITLE = f"會議錄音工具 v{VERSION}" + ("（隨身版）" if PORTABLE else "")
+TITLE = f"{winpaths.APP_NAME} v{VERSION}" + ("（隨身版）" if PORTABLE else "")
 ICON_PATH = Path(getattr(sys, "_MEIPASS", APP_DIR)) / "assets" / "icon.ico"
 
 
@@ -155,6 +156,7 @@ class App:
         setm = tk.Menu(menubar, tearoff=0)
         setm.add_command(label="標記設定（前後秒數、快速鍵）…", command=self.mark_settings)
         menubar.add_cascade(label="設定", menu=setm)
+        extensions.call("menu", self, menubar)
         helpm = tk.Menu(menubar, tearoff=0)
         helpm.add_command(label="本版更新內容", command=lambda: about.show_whats_new(root))
         helpm.add_command(label="完整更版紀錄（GitHub）", command=lambda: self.open_web(about.CHANGELOG_URL))
@@ -323,6 +325,8 @@ class App:
             "處理機密會議時勾選：不開啟任何外部網站、不把逐字稿複製到剪貼簿、不下載語音模型。\n"
             "錄製、轉逐字稿、標記、問題單、會議紀錄都照常使用。").pack(side="right")
 
+        extensions.call("buttons", self, row)
+
         # ---- 狀態列 ----
         row = ttk.Frame(root); row.pack(fill="x", padx=12)
         self.pct_var = tk.StringVar(value="")
@@ -339,6 +343,7 @@ class App:
         root.after(100, self.tick)
         root.after(800, self.maybe_whats_new)
         root.after(1500, self.offer_recovery)
+        extensions.call("ready", self)
 
     def maybe_whats_new(self):
         """更新後第一次開啟時，跳出本版更新內容（全新安裝不跳）。"""
@@ -433,7 +438,7 @@ class App:
         self.mic_combo.set(saved if saved in names else default)
 
     def refresh_list(self, select=None):
-        self.sessions = sorted((p for p in self.out_dir().iterdir() if p.is_dir()), reverse=True)
+        self.sessions = sorted((p for p in self.out_dir().iterdir() if p.is_dir() and p.name != extensions.RESERVED), reverse=True)
         self.listbox.delete(0, "end")
         for p in self.sessions:
             tags = self.state_tags(p)
@@ -779,6 +784,12 @@ class App:
     def _after_media(self, folder, out, auto_transcribe):
         """成品完成（正常停止或復原）之後的自動處理。"""
         self.q.put(("refresh", folder))
+        try:
+            self._process(folder, out, auto_transcribe)
+        finally:
+            self.q.put(("call", lambda: extensions.call("recorded", self, folder)))
+
+    def _process(self, folder, out, auto_transcribe):
         if auto_transcribe and out.get("video"):
             try:
                 self._keyframes(folder)   # 很快（只讀關鍵影格），先做
@@ -1135,6 +1146,7 @@ def uninstall():
 
 
 if __name__ == "__main__":
+    extensions.load()
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         import selftest
         selftest.run(sys.modules[__name__], sys.argv[2], sys.argv[3:])

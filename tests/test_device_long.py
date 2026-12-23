@@ -1,6 +1,7 @@
 """逾兩小時的錄製在斷網狀態下轉逐字稿、擷取關鍵畫面、另存片段（C03）。內容由 Windows 內建語音合成，不用真實錄音。
-只在指名時執行（約 2～4 分鐘）：run_tests.py device_long"""
+只在指名時執行（視電腦速度約 10～20 分鐘）：run_tests.py device_long"""
 import hashlib
+import os
 import re
 import shutil
 import socket
@@ -49,10 +50,18 @@ def speak(texts, folder):
     return out
 
 
+def blocked(tried):
+    def f(*a, **k):
+        tried.append(a[1:] if a and isinstance(a[0], socket.socket) else a)
+        raise OSError("模擬斷網")
+    return f
+
+
 class Long(unittest.TestCase):
-    def test_two_hours_offline(self):
-        d = Path(tempfile.mkdtemp(prefix="mr_long_"))
-        self.addCleanup(shutil.rmtree, d, True)
+    @classmethod
+    def setUpClass(cls):
+        d = cls.d = Path(tempfile.mkdtemp(prefix="mr_long_"))
+        cls.addClassCleanup(shutil.rmtree, d, True)
         folder = d / "2026-12-24_0900_長會議"
         folder.mkdir()
         *short, long = speak(SHORT + [LONG], d)
@@ -76,24 +85,44 @@ class Long(unittest.TestCase):
         audio = folder / "audio.m4a"
         subprocess.run([recorder.FFMPEG, "-v", "error", "-i", str(video), "-vn", "-c", "copy", str(audio)], check=True,
                        creationflags=recorder.NO_WINDOW)
-        before = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in (audio, video)}
-        tried = []
+        cls.folder, cls.audio, cls.video, cls.said = folder, audio, video, said
+        cls.before = cls.digest()
 
-        def blocked(*a, **k):
-            tried.append(a[1:] if a and isinstance(a[0], socket.socket) else a)
-            raise OSError("模擬斷網")
+    @classmethod
+    def digest(cls):
+        return {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in (cls.audio, cls.video)}
 
+    def test_clip_from_late_part(self):
+        """從第 6980 秒另存 30 秒：裡面有第 6990 秒那一句。逐字稿直接用已知內容，不必等轉錄。"""
+        src = self.d / "2026-12-24_0900_另存"
+        src.mkdir()
+        for f in (self.audio, self.video):
+            os.link(f, src / f.name)                 # 同一份內容，省下複製時間
+        (src / "transcript.txt").write_text("".join(f"[{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}] {t}\n"
+                                                    for s, t in ((int(s), t) for s, t in self.said)), encoding="utf-8")
+        want = next(t for s, t in self.said if s == 6990)
+        dest = editor.export_clip(src, 6980, 7010, self.d / "片段")
+        self.assertAlmostEqual(editor.probe_duration(dest / "audio.m4a"), 30, delta=0.6)
+        self.assertAlmostEqual(editor.probe_duration(dest / "video.mp4"), 30, delta=2.1)      # 影片從關鍵影格切，最多差一個間隔
+        self.assertEqual((dest / "transcript.txt").read_text(encoding="utf-8"), f"[00:00:10] {want}\n")
+        with mock.patch.object(transcribe, "MODELS_DIR", ROOT / "models"):                     # 聽得到同一句，位置也對
+            transcribe.transcribe(dest / "audio.m4a", dest / "again.txt", model_name="small")
+        got = re.findall(r"\[00:00:(\d+)\] (.*)", (dest / "again.txt").read_text(encoding="utf-8"))
+        self.assertTrue(any(abs(int(s) - 10) <= 1 for s, _ in got), got)
+        self.assertEqual(self.digest(), self.before, "另存不可更動原檔")
+
+    def test_two_hours_offline(self):
+        folder, audio, video, said, tried = self.folder, self.audio, self.video, self.said, []
+        block = blocked(tried)
         points = transcribe._split_points(transcribe._decode(audio))
         self.assertEqual(points, sorted(set(points)))
         self.assertGreater(len(points), 24)
-        with mock.patch.object(socket.socket, "connect", blocked), mock.patch.object(socket, "getaddrinfo", blocked), \
+        with mock.patch.object(socket.socket, "connect", block), mock.patch.object(socket, "getaddrinfo", block), \
                 mock.patch.object(transcribe, "MODELS_DIR", ROOT / "models"):
             t = time.monotonic()
             transcribe.transcribe(audio, folder / "transcript.txt", model_name="small")
             took = time.monotonic() - t
             sheets, _ = keyframes.extract(video, folder, duration=editor.probe_duration(video))
-            dest = d / "片段"
-            editor.export_clip(folder, 7000, 7030, dest)
         self.assertEqual(tried, [], "斷網時不應該嘗試連線")
         lines = [(int(h) * 3600 + int(m) * 60 + int(s), x) for h, m, s, x in
                  re.findall(r"\[(\d+):(\d+):(\d+)\] (.*)", (folder / "transcript.txt").read_text(encoding="utf-8"))]
@@ -107,9 +136,7 @@ class Long(unittest.TestCase):
         self.assertEqual(extra, [])
         self.assertAlmostEqual(len(cut), 24, delta=2)
         self.assertTrue(sheets)
-        self.assertAlmostEqual(editor.probe_duration(dest / "audio.m4a"), 30, delta=0.6)
-        self.assertIn("00:00:", (dest / "transcript.txt").read_text(encoding="utf-8"))
-        self.assertEqual(before, {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in (audio, video)}, "另存不可更動原檔")
+        self.assertEqual(self.digest(), self.before, "轉錄不可更動原檔")
 
 
 if __name__ == "__main__":

@@ -104,6 +104,7 @@ def crop(data, start_ms, end_ms):
     """把會議資料裁成 start～end：標記、暫停、缺口的時間一起平移，範圍外的拿掉。直接修改傳入的 dict。"""
     size = end_ms - start_ms
     data["duration_ms"] = size
+    data["trims"] = data.get("trims", []) + [{"start_ms": start_ms, "end_ms": end_ms}]    # 讓之前記下的時間可以換算到剪輯後的位置
     data["pauses"] = [dict(p, at_ms=p["at_ms"] - start_ms) for p in data["pauses"] if start_ms <= p["at_ms"] <= end_ms]
     data["gaps"] = [dict(g, start_ms=max(0, g["start_ms"] - start_ms), end_ms=min(size, (g["end_ms"] or g["start_ms"]) - start_ms))
                     for g in data["gaps"] if g["start_ms"] <= end_ms and (g["end_ms"] or g["start_ms"]) >= start_ms]
@@ -111,6 +112,15 @@ def crop(data, start_ms, end_ms):
                           len_ms=min(c["start_ms"] + c["len_ms"], end_ms) - max(c["start_ms"], start_ms))
                      for c in data["clips"] if c.get("len_ms") and c["start_ms"] < end_ms and c["start_ms"] + c["len_ms"] > start_ms]
     data["markers"] = [dict(m, at_ms=m["at_ms"] - start_ms) for m in data["markers"] if start_ms <= m["at_ms"] <= end_ms]
+
+
+def moved(data, at_ms, seen=0):
+    """把第 seen 次剪輯之前記下的時間換算成現在的位置；那一段已經被剪掉時回傳 None。"""
+    for t in data.get("trims", [])[seen:]:
+        if not t["start_ms"] <= at_ms <= t["end_ms"]:
+            return None
+        at_ms -= t["start_ms"]
+    return at_ms
 
 
 def ms(sec):

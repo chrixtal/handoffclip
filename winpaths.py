@@ -4,10 +4,12 @@ import os
 from ctypes import wintypes
 from pathlib import Path
 
-APP_NAME = "會議錄音工具"
-DIR_NAME = "MeetingRecorder"
+from edition import EDITION
+
+APP_NAME = f"會議錄音工具 {EDITION}".strip()
+DIR_NAME = "MeetingRecorder"                 # 設定與模型的資料夾，各版本共用，換版本不用重新設定
 EXE_NAME = "MeetingRecorder.exe"
-UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MeetingRecorder"
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MeetingRecorder" + EDITION
 
 CSIDL_PROGRAMS, CSIDL_PERSONAL, CSIDL_STARTUP, CSIDL_DESKTOP = 2, 5, 7, 0x10
 
@@ -19,7 +21,7 @@ def special_folder(csidl):
 
 
 def install_dir():
-    return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / DIR_NAME
+    return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / (DIR_NAME + EDITION)
 
 
 def data_dir():

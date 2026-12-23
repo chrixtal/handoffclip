@@ -14,6 +14,7 @@ from pathlib import Path
 
 import about
 import editor
+import extensions
 import finalize
 import hotkey
 import issue
@@ -38,6 +39,15 @@ def run(app, out_file, only=()):
             log.append(f"{title} FAILED\n{traceback.format_exc()}")
         finally:
             shutil.rmtree(d, ignore_errors=True)
+    if extensions.has("selftest") and (not only or "extension" in only):
+        d = Path(tempfile.mkdtemp(prefix="mr_selftest_"))
+        try:
+            extensions._ext.selftest(app, d, log.append)
+        except Exception:
+            log.append(f"extension FAILED\n{traceback.format_exc()}")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    log += [f"extension error: {e}" for e in extensions.errors]
     title, body = about.changelog_section()
     log.append(f"changelog ok: {title}" if body else "changelog MISSING")
     Path(out_file).write_text("\n".join(log), encoding="utf-8")
