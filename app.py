@@ -25,6 +25,7 @@ import editor
 import keyframes
 import meetwatch
 import recorder
+import session
 import transcribe
 import winpaths
 from tooltip import tip
@@ -150,10 +151,14 @@ class App:
         box = ttk.LabelFrame(root, text="錄製")
         box.pack(fill="x", **pad)
         row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=4)
-        ttk.Label(row, text="會議名稱").pack(side="left")
+        # name_var 只代表「下一場」的名稱：成功開錄就清空，當場名稱改以 rec.folder 為準（BUG-001）
+        self.name_label = ttk.Label(row, text="會議名稱")
+        self.name_label.pack(side="left")
         self.name_var = tk.StringVar()
         tip(ttk.Entry(row, textvariable=self.name_var),
             "這場會議的名稱，會用在資料夾名稱（例如 2026-11-19_1400_週會）。\n"
+            "名稱只用一場：開始錄製後欄位會清空，錄製中輸入的是「下一場」的名稱。\n"
+            "已經錄好的會議要改名，請在清單上按 F2。\n"
             "留白時自動錄製會用會議軟體名稱，手動錄製則叫「會議」。"
             ).pack(side="left", fill="x", expand=True, padx=6)
 
@@ -407,19 +412,24 @@ class App:
         self.start_record()
 
     def start_record(self, auto_name=None):
-        name = self.name_var.get().strip() or auto_name or "會議"
-        name = re.sub(r'[\\/:*?"<>|]+', "_", name)
-        folder = self.out_dir() / f"{datetime.now():%Y-%m-%d_%H%M}_{name}"
-        rec = recorder.Recorder(folder, system=self.sys_var.get(), mic=self.mic_var.get(),
-                                mic_name=self.mic_combo.get() or None, screen=self.scr_var.get())
+        typed = self.name_var.get()
+        folder = None
         try:
+            folder = session.create_folder(self.out_dir(), session.clean_name(typed) or auto_name)
+            rec = recorder.Recorder(folder, system=self.sys_var.get(), mic=self.mic_var.get(),
+                                    mic_name=self.mic_combo.get() or None, screen=self.scr_var.get())
             rec.start()
         except Exception as e:
+            if folder:   # 這個資料夾是剛剛才建立的，裡面只有失敗的暫存檔；不刪會變成一場空會議
+                shutil.rmtree(folder, ignore_errors=True)
             if auto_name:
                 self.status(f"偵測到 {auto_name} 會議，但無法開始錄製：{e}")
             else:
                 messagebox.showerror("無法開始錄製", str(e))
             return False
+        # 成功開錄才算用掉這個名稱；當場名稱已固定在 rec.folder，之後欄位屬於下一場
+        self.name_var.set("")
+        self.name_label.config(text="下一場名稱")
         self.rec = rec
         self.auto_rec = bool(auto_name)
         self.meeting_seen = bool(auto_name)
@@ -435,6 +445,7 @@ class App:
     def stop_record(self, reason=None):
         rec, self.rec = self.rec, None
         self.auto_rec = self.meeting_seen = False
+        self.name_label.config(text="會議名稱")
         self.root.title(TITLE)
         self.rec_btn.config(text="●  開始錄製", bg="#c62828", activebackground="#8e0000")
         self.sys_meter["value"] = self.mic_meter["value"] = 0
@@ -676,7 +687,8 @@ class App:
         if self.rec:
             t = fmt_time(self.rec.elapsed())
             self.timer_var.set(t)
-            self.root.title(f"● 錄製中 {t} — {TITLE}")  # 縮小時在工作列也看得到
+            # 縮小時在工作列也看得到；名稱用當場的資料夾名稱，不受欄位影響
+            self.root.title(f"● 錄製中 {t}　{self.rec.folder.name} — {TITLE}")
             s, m = self.rec.levels()
             self.sys_meter["value"] = min(1.0, s ** 0.5)
             self.mic_meter["value"] = min(1.0, m ** 0.5)
@@ -778,34 +790,6 @@ def ask_name(master, current):
     return result.get("name")
 
 
-def selftest(out_file):
-    """安裝版自我檢查：錄 3 秒（聲音＋螢幕）再轉逐字稿，結果寫到 out_file。"""
-    import tempfile
-    import time
-    import traceback
-    log = []
-    try:
-        d = Path(tempfile.mkdtemp(prefix="mr_selftest_"))
-        r = recorder.Recorder(d, system=True, mic=bool(recorder.list_microphones()), screen=True)
-        r.start()
-        time.sleep(3)
-        res = r.stop()
-        log.append(f"record ok: {[f.name for f in d.iterdir()]}")
-        transcribe.transcribe(res["audio"], d / "t.txt", model_name="base")
-        log.append("transcribe ok")
-        sheets, _ = keyframes.extract(d / "video.mp4", d)
-        log.append(f"keyframes ok: {len(sheets)} sheet(s)")
-        clip = editor.export_clip(d, 0.5, 2.5, d / "clip", precise=True)
-        log.append(f"clip ok: {editor.probe_duration(clip / 'video.mp4'):.1f}s")
-        editor.trim_folder(d, 1.0, 2.5)
-        log.append(f"trim ok: {editor.probe_duration(d / 'video.mp4'):.1f}s")
-        title, body = about.changelog_section()
-        log.append(f"changelog ok: {title}" if body else "changelog MISSING")
-    except Exception:
-        log.append(traceback.format_exc())
-    Path(out_file).write_text("\n".join(log), encoding="utf-8")
-
-
 def uninstall():
     import subprocess
     import tempfile
@@ -828,7 +812,8 @@ def uninstall():
 
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
-        selftest(sys.argv[2])
+        import selftest
+        selftest.run(sys.modules[__name__], sys.argv[2], sys.argv[3:])
         sys.exit()
     if FROZEN and "--uninstall" in sys.argv:
         uninstall()
