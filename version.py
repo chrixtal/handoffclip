@@ -1,5 +1,5 @@
 """版本號與專案網址（主程式、安裝程式共用）。每次更版只改這裡。"""
-VERSION = "1.5.1"
+VERSION = "1.6"
 APP_NAME = "會議錄音工具"
 GITHUB_URL = "https://github.com/chrixtal/meeting-recorder"
 CHANGELOG_URL = GITHUB_URL + "/blob/main/CHANGELOG.md"

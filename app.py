@@ -22,8 +22,10 @@ os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
 import about
 import editor
+import finalize
 import keyframes
 import meetwatch
+import monitor_ui
 import recorder
 import session
 import transcribe
@@ -68,7 +70,9 @@ MODELS = ["base", "small", "medium", "large-v3-turbo"]
 
 
 END_GRACE = 20          # 會議軟體放開麥克風且喇叭無聲幾秒後，判定會議結束
-SILENCE_STOP = 15 * 60  # 喇叭與麥克風都沒聲音幾秒後，保險起見自動停止
+SILENCE_ASK = 15 * 60   # 喇叭與麥克風都沒聲音幾秒後，跳出提示問要不要繼續錄
+SILENCE_WAIT = 5 * 60   # 提示後多久沒回應才自動停止（手動錄製時，使用者還在操作電腦就不會停）
+SILENCE_SNOOZE = 45 * 60  # 手動錄製按「繼續錄製」後，多久之內不再問（無聲示範常常很長）
 SYS_SOUND = 0.01        # 喇叭聲音峰值超過此值視為「有聲音」（約 -40 dB）
 MIC_SOUND = 0.03        # 麥克風峰值超過此值視為「有人說話」（避開一般環境底噪）
 TITLE = f"會議錄音工具 v{VERSION}" + ("（隨身版）" if PORTABLE else "")
@@ -126,6 +130,9 @@ class App:
         self.idle_since = None     # 會議軟體從何時開始不再收音
         self.last_sys_sound = self.last_any_sound = 0.0
         self.rec_has_audio = False
+        self.silence = None        # 「還要繼續錄嗎」提示視窗
+        self.silence_since = 0.0   # 提示開始倒數的時間
+        self.alerts_seen = 0       # 已顯示過幾則錄製異常
         self.poll_n = 0
         if not PROMPT_PATH.exists():
             PROMPT_PATH.write_text(DEFAULT_PROMPT, encoding="utf-8")
@@ -179,6 +186,9 @@ class App:
         self.mic_combo.pack(side="left", fill="x", expand=True, padx=6)
         tip(ttk.Button(row, text="重新整理", width=8, command=self.refresh_mics),
             "插拔耳機或麥克風後，按這裡重新讀取清單。").pack(side="left")
+        self.check_btn = tip(ttk.Button(row, text="錄製前檢查", width=10, command=self.precheck),
+                             "實際試收兩秒聲音，確認喇叭、麥克風、螢幕擷取和儲存空間都正常。\n重要會議或到客戶端錄製前建議按一次。")
+        self.check_btn.pack(side="left", padx=(4, 0))
         self.refresh_mics()
 
         row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=6)
@@ -188,14 +198,23 @@ class App:
                                  command=self.toggle_record)
         tip(self.rec_btn, "開始 / 停止錄製。停止後會自動合成檔案，並依設定轉逐字稿。")
         self.rec_btn.pack(side="left")
+        self.pause_btn = tk.Button(row, text="⏸  暫停", font=("Microsoft JhengHei UI", 11), relief="flat", width=8, height=2,
+                                   bg="#eceff1", state="disabled", command=self.toggle_pause)
+        tip(self.pause_btn, "暫停期間完全不錄聲音和畫面，按「繼續」後接在同一個檔案裡。\n計時和標記都以錄到的內容為準，不含暫停的時間。")
+        self.pause_btn.pack(side="left", padx=(6, 0))
         self.timer_var = tk.StringVar(value="00:00:00")
         tip(ttk.Label(row, textvariable=self.timer_var, font=("Consolas", 22)),
-            "已錄製的時間。").pack(side="left", padx=16)
+            "已錄製的時間（不含暫停）。").pack(side="left", padx=12)
         meters = ttk.Frame(row); meters.pack(side="left", fill="x", expand=True)
         self.sys_meter = self._meter(meters, "會議", "會議聲音的音量。有人說話時應該會跳動，完全不動代表沒錄到。")
         self.mic_meter = self._meter(meters, "麥克風", "麥克風的音量。你說話時應該會跳動。")
 
-        row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=(0, 6))
+        # 錄製異常（裝置中斷、空間不足…）固定顯示在這裡，直到停止錄製；平常不占位置
+        self.alert_var = tk.StringVar()
+        self.alert_label = tk.Label(box, textvariable=self.alert_var, bg="#fff3cd", fg="#7a4f01", anchor="w",
+                                    justify="left", wraplength=int(600 * s), padx=8, pady=4)
+
+        self.opt_row = row = ttk.Frame(box); row.pack(fill="x", padx=8, pady=(0, 6))
         self.auto_var = tk.BooleanVar(value=self.cfg["auto_transcribe"])
         tip(ttk.Checkbutton(row, text="錄完自動轉逐字稿", variable=self.auto_var),
             "錄製結束後自動在這台電腦上轉成逐字稿（音檔不會上傳）。\n有錄螢幕的話也會一併擷取關鍵畫面。").pack(side="left")
@@ -216,7 +235,8 @@ class App:
                             variable=self.meet_var, command=self.save_config),
             "偵測到 Zoom、Teams、Google Meet、LINE 等會議軟體開始使用麥克風時自動開錄，\n"
             "會議軟體放開麥克風、而且喇叭 20 秒沒聲音時自動停止。\n"
-            "保險機制：喇叭和麥克風都連續 15 分鐘沒聲音也會自動停止（手動開始的錄製也適用）。\n"
+            "喇叭和麥克風都連續 15 分鐘沒聲音時會跳出提示，5 分鐘內沒回應才停止並存檔；\n"
+            "手動開始的錄製，只要你還在操作電腦（例如無聲示範）就不會停。\n"
             "程式要開著才偵測得到。").pack(side="left")
         self.boot_var = tk.BooleanVar(value=winpaths.startup_shortcut().exists())
         boot = tip(ttk.Checkbutton(row, text="開機時自動開啟", variable=self.boot_var, command=self.toggle_startup),
@@ -240,7 +260,7 @@ class App:
 
         lf = ttk.Frame(box); lf.pack(fill="both", expand=True, padx=8)
         self.listbox = tk.Listbox(lf, activestyle="none", font=("Microsoft JhengHei UI", 10))
-        tip(self.listbox, "所有會議。[影片] = 有錄螢幕，[逐字稿] = 已轉好逐字稿，[關鍵畫面] = 已擷取畫面。\n雙擊開啟「檢視 / 剪輯」，按 F2 或右鍵可重新命名。")
+        tip(self.listbox, "所有會議。[影片] = 有錄螢幕，[逐字稿] = 已轉好逐字稿，[關鍵畫面] = 已擷取畫面，\n[可復原] = 沒有正常結束的錄製，按右鍵「復原錄製」救回，[有缺口] = 錄製中有一段沒錄到。\n雙擊開啟「檢視 / 剪輯」，按 F2 或右鍵可重新命名。")
         self.listbox.bind("<Double-Button-1>", lambda e: self.open_editor())
         self.listbox.bind("<F2>", lambda e: self.rename_selected())
         self.listbox.bind("<Button-3>", self.list_menu)
@@ -248,6 +268,9 @@ class App:
         self.ctx.add_command(label="檢視 / 剪輯", command=self.open_editor)
         self.ctx.add_command(label="重新命名…　F2", command=self.rename_selected)
         self.ctx.add_command(label="開啟資料夾", command=self.open_folder)
+        self.ctx.add_separator()
+        self.ctx.add_command(label="錄製狀況（暫停與缺口）", command=self.show_record_info)
+        self.ctx.add_command(label="復原錄製", command=self.recover_selected)
         sb = ttk.Scrollbar(lf, command=self.listbox.yview)
         self.listbox.config(yscrollcommand=sb.set)
         self.listbox.pack(side="left", fill="both", expand=True)
@@ -293,6 +316,7 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self.tick)
         root.after(800, self.maybe_whats_new)
+        root.after(1500, self.offer_recovery)
 
     def maybe_whats_new(self):
         """更新後第一次開啟時，跳出本版更新內容（全新安裝不跳）。"""
@@ -372,7 +396,7 @@ class App:
         self.sessions = sorted((p for p in self.out_dir().iterdir() if p.is_dir()), reverse=True)
         self.listbox.delete(0, "end")
         for p in self.sessions:
-            tags = []
+            tags = self.state_tags(p)
             if (p / "video.mp4").exists():
                 tags.append("影片")
             if (p / "transcript.txt").exists():
@@ -384,6 +408,15 @@ class App:
             i = self.sessions.index(select)
             self.listbox.selection_set(i)
             self.listbox.see(i)
+
+    def state_tags(self, folder):
+        if self.rec and self.rec.folder == folder:
+            return ["錄製中"]
+        if finalize.raw_files(folder):
+            return ["可復原"] if finalize.recoverable(folder) else ["處理中"]
+        if (folder / session.META).exists() and session.load(folder)["gaps"]:
+            return ["有缺口"]
+        return []
 
     def selected(self):
         sel = self.listbox.curselection()
@@ -409,6 +442,13 @@ class App:
         if not (self.sys_var.get() or self.mic_var.get() or self.scr_var.get()):
             messagebox.showinfo("會議錄音工具", "請至少勾選一種錄製來源。")
             return
+        minutes = recorder.free_minutes(self.out_dir(), self.scr_var.get())
+        if minutes < 5:
+            messagebox.showerror("無法開始錄製", f"儲存空間不足，大約只能再錄 {minutes:.0f} 分鐘。\n請先清出空間，或按「變更資料夾」換一個位置。")
+            return
+        if minutes < 60 and not messagebox.askyesno(
+                "儲存空間不多了", f"目前的儲存位置大約只能再錄 {minutes:.0f} 分鐘，空間用完時會自動停止並存檔。\n\n要繼續錄嗎？"):
+            return
         self.start_record()
 
     def start_record(self, auto_name=None):
@@ -417,7 +457,8 @@ class App:
         try:
             folder = session.create_folder(self.out_dir(), session.clean_name(typed) or auto_name)
             rec = recorder.Recorder(folder, system=self.sys_var.get(), mic=self.mic_var.get(),
-                                    mic_name=self.mic_combo.get() or None, screen=self.scr_var.get())
+                                    mic_name=self.mic_combo.get() or None, screen=self.scr_var.get(),
+                                    source="auto" if auto_name else "manual")
             rec.start()
         except Exception as e:
             if folder:   # 這個資料夾是剛剛才建立的，裡面只有失敗的暫存檔；不刪會變成一場空會議
@@ -436,6 +477,9 @@ class App:
         self.idle_since = None
         self.last_sys_sound = self.last_any_sound = time.monotonic()
         self.rec_has_audio = self.sys_var.get() or self.mic_var.get()
+        self.alerts_seen = 0
+        self.show_alert("")
+        self.pause_btn.config(text="⏸  暫停", state="normal")
         self.save_config()
         self.rec_btn.config(text="■  停止錄製", bg="#37474f", activebackground="#102027")
         how = f"偵測到 {auto_name} 會議，自動錄製中" if auto_name else "錄製中"
@@ -449,9 +493,156 @@ class App:
         self.root.title(TITLE)
         self.rec_btn.config(text="●  開始錄製", bg="#c62828", activebackground="#8e0000")
         self.sys_meter["value"] = self.mic_meter["value"] = 0
+        self.pause_btn.config(text="⏸  暫停", state="disabled")
+        self.close_silence()
+        self.show_alert("")
         self.status((reason + "，" if reason else "") + "合成檔案中…")
         auto = self.auto_var.get()
         self.run_bg(lambda: self._finish(rec, auto))
+
+    def toggle_pause(self):
+        """暫停 / 繼續。開關裝置要一點時間，放背景做；聲音和畫面在按下的當下就截止。"""
+        rec = self.rec
+        if not rec:
+            return
+        self.pause_btn.config(state="disabled")
+        going = not rec.paused
+
+        def job():
+            try:
+                (rec.pause if going else rec.resume)()
+            finally:
+                self.q.put(("call", lambda: self._pause_changed(rec)))
+        self.run_bg(job)
+
+    def _pause_changed(self, rec):
+        if self.rec is not rec:
+            return             # 等待期間已經停止
+        self.last_sys_sound = self.last_any_sound = time.monotonic()
+        self.pause_btn.config(state="normal", text="▶  繼續" if rec.paused else "⏸  暫停")
+        self.status("已暫停，目前沒有錄聲音和畫面。按「繼續」接著錄" if rec.paused else f"錄製中 → {rec.folder.name}")
+
+    def show_alert(self, text):
+        self.alert_var.set(text)
+        if text:
+            self.alert_label.pack(fill="x", padx=8, pady=(0, 6), before=self.opt_row)
+        else:
+            self.alert_label.pack_forget()
+
+    def watch_recording(self):
+        """每 0.1 秒看一次錄製引擎的回報：新的異常要提示，無法繼續錄就停止並存檔。"""
+        new = self.rec.alerts[self.alerts_seen:]
+        if new:
+            self.alerts_seen += len(new)
+            self.show_alert("⚠ " + "\n⚠ ".join(self.rec.alerts[-3:]))
+            monitor_ui.flash(self.root)
+        if self.rec.fault:
+            reason = self.rec.fault
+            if self.auto_rec or self.meeting_seen:
+                self.suppress = True       # 問題還在，不要馬上又自動開錄
+            self.stop_record(reason=reason)
+            monitor_ui.flash(self.root)
+            self.root.after(200, lambda: messagebox.showwarning(
+                "錄製已停止", f"{reason}，錄製已停止。\n\n已經錄到的內容會保留並存檔，完成後請在會議清單確認。"))
+
+    def precheck(self):
+        if self._blocked():
+            return
+        args = (self.out_dir(), self.sys_var.get(), self.mic_var.get(), self.mic_combo.get() or None, self.scr_var.get())
+        self.check_btn.config(state="disabled")
+        self.status("檢查中，請對麥克風說幾句話…", 0)
+
+        def job():
+            try:
+                result = recorder.precheck(*args)
+                self.q.put(("call", lambda: self._show_precheck(result)))
+            finally:
+                self.q.put(("call", lambda: self.check_btn.config(state="normal")))
+        self.run_bg(job)
+
+    def _show_precheck(self, result):
+        bad = sum(level != "ok" for level, _ in result)
+        self.status("檢查完成，可以開始錄製" if not bad else f"檢查完成，有 {bad} 項需要注意", 0)
+        text = "\n\n".join({"ok": "✔ ", "warn": "⚠ ", "fail": "✘ "}[level] + msg for level, msg in result)
+        (messagebox.showwarning if bad else messagebox.showinfo)("錄製前檢查", text or "沒有勾選任何錄製來源。")
+
+    # ---------- 太久沒聲音 ----------
+    def check_silence(self, now):
+        """太久沒聲音：先提示，沒回應才停。手動錄製時，只要使用者還在操作電腦就不停（無聲示範）。"""
+        if not self.rec_has_audio or now - self.last_any_sound < SILENCE_ASK:
+            self.close_silence()
+            return
+        if not self.silence:
+            self.silence_since = now
+            self.silence = monitor_ui.SilencePrompt(self.root, SILENCE_ASK // 60, self.keep_recording, self.stop_silent)
+            monitor_ui.flash(self.root)
+        meeting = self.auto_rec or self.meeting_seen
+        quiet = now - self.silence_since if meeting else min(now - self.silence_since, monitor_ui.user_idle())
+        if quiet >= SILENCE_WAIT:
+            self.stop_record(reason=f"已連續 {(SILENCE_ASK + SILENCE_WAIT) // 60} 分鐘沒有聲音，提示後沒有回應，自動停止錄製")
+        elif not meeting and monitor_ui.user_idle() < 60:
+            self.silence.countdown(None)
+        else:
+            self.silence.countdown(SILENCE_WAIT - quiet)
+
+    def close_silence(self):
+        if self.silence:
+            self.silence.destroy()
+            self.silence = None
+
+    def keep_recording(self):
+        snooze = 0 if self.auto_rec or self.meeting_seen else SILENCE_SNOOZE
+        self.last_any_sound = time.monotonic() + snooze
+        self.close_silence()
+
+    def stop_silent(self):
+        if self.auto_rec or self.meeting_seen:
+            self.suppress = True
+        self.stop_record()
+
+    # ---------- 復原 ----------
+    def offer_recovery(self):
+        """啟動時發現沒有正常結束的錄製就詢問；縮小待命或錄製中先不打擾，清單上一樣看得到 [可復原]。"""
+        if self.root.state() == "iconic" or self.rec or self.busy:
+            self.root.after(3000, self.offer_recovery)
+            return
+        found = [p for p in self.sessions if finalize.recoverable(p)]
+        if found and messagebox.askyesno(
+                "發現沒有正常結束的錄製", f"有 {len(found)} 場錄製上次沒有正常結束：\n\n" + "\n".join(p.name for p in found[:5])
+                + ("\n…" if len(found) > 5 else "") + "\n\n要現在復原嗎？（之後也可以在清單按右鍵「復原錄製」）"):
+            self.recover(found)
+
+    def recover_selected(self):
+        folder = self.selected()
+        if not folder or self._blocked():
+            return
+        if not finalize.recoverable(folder):
+            messagebox.showinfo("會議錄音工具", "這場會議沒有需要復原的內容。")
+            return
+        self.recover([folder])
+
+    def recover(self, folders):
+        auto = self.auto_var.get()
+
+        def job():
+            failed = []
+            for i, folder in enumerate(folders, 1):
+                self.q.put(("status", f"復原中（{i}/{len(folders)}）：{folder.name}", 0))
+                try:
+                    out = finalize.recover(folder)
+                except Exception as e:
+                    failed.append(f"{folder.name}：{e}")
+                    continue
+                self._after_media(folder, out, auto)
+            if failed:
+                raise RuntimeError("有錄製無法復原，原始片段都還在：\n\n" + "\n".join(failed))
+        self.run_bg(job)
+
+    def show_record_info(self):
+        folder = self.selected()
+        if folder:
+            lines = finalize.describe(session.load(folder))
+            messagebox.showinfo("錄製狀況", f"{folder.name}\n\n" + ("\n".join(lines) or "沒有暫停或缺口的紀錄。"))
 
     # ---------- 自動偵測會議 ----------
     def poll_meeting(self):
@@ -468,12 +659,10 @@ class App:
                 self.idle_since = self.idle_since or now
                 # 會議軟體放開麥克風 20 秒，而且這 20 秒內喇叭也沒聲音 → 會議結束
                 # （只看麥克風的話，靜音聽講時有些會議軟體會放開麥克風，會被誤停）
-                if now - self.idle_since >= END_GRACE and now - self.last_sys_sound >= END_GRACE:
+                if now - self.idle_since >= END_GRACE and (now - self.last_sys_sound >= END_GRACE or self.rec.paused):
                     self.stop_record(reason="會議已結束，自動停止錄製")
                     return
-            # 保險：喇叭和麥克風都連續 15 分鐘沒聲音 → 一定是忘了關
-            if self.rec_has_audio and now - self.last_any_sound >= SILENCE_STOP:
-                self.stop_record(reason=f"已連續 {SILENCE_STOP // 60} 分鐘沒有聲音，自動停止錄製")
+            self.check_silence(now)
             return
         if self.suppress:
             if meetwatch.mic_busy_by_meeting_app() is False:
@@ -487,17 +676,28 @@ class App:
                 self.root.iconify()
 
     def _finish(self, rec, auto_transcribe):
-        out = rec.stop()
-        self.q.put(("refresh", rec.folder))
+        try:
+            out = rec.stop()
+        except Exception:
+            self.q.put(("refresh", rec.folder))    # 清單標示 [可復原]
+            raise
+        self._after_media(rec.folder, out, auto_transcribe)
+
+    def _after_media(self, folder, out, auto_transcribe):
+        """成品完成（正常停止或復原）之後的自動處理。"""
+        self.q.put(("refresh", folder))
         if auto_transcribe and out.get("video"):
             try:
-                self._keyframes(rec.folder)   # 很快（只讀關鍵影格），先做
+                self._keyframes(folder)   # 很快（只讀關鍵影格），先做
             except Exception:
                 pass
         if auto_transcribe and out["audio"]:
-            self._transcribe(rec.folder)
+            self._transcribe(folder)
         else:
-            self.q.put(("status", f"已儲存：{rec.folder.name}", 0))
+            self.q.put(("status", f"已儲存：{folder.name}", 0))
+        n = len(session.load(folder)["gaps"])
+        if n:
+            self.q.put(("status", f"已儲存：{folder.name}。注意：有 {n} 段沒有錄到，按右鍵看「錄製狀況」", 0))
 
     # ---------- 關鍵畫面 ----------
     @staticmethod
@@ -688,15 +888,17 @@ class App:
             t = fmt_time(self.rec.elapsed())
             self.timer_var.set(t)
             # 縮小時在工作列也看得到；名稱用當場的資料夾名稱，不受欄位影響
-            self.root.title(f"● 錄製中 {t}　{self.rec.folder.name} — {TITLE}")
+            state = "⏸ 已暫停" if self.rec.paused else "● 錄製中"
+            self.root.title(f"{state} {t}　{self.rec.folder.name} — {TITLE}")
             s, m = self.rec.levels()
             self.sys_meter["value"] = min(1.0, s ** 0.5)
             self.mic_meter["value"] = min(1.0, m ** 0.5)
             now = time.monotonic()
             if s > SYS_SOUND:
                 self.last_sys_sound = now
-            if s > SYS_SOUND or m > MIC_SOUND:
-                self.last_any_sound = now
+            if s > SYS_SOUND or m > MIC_SOUND or self.rec.paused:      # 暫停中不算「沒聲音」
+                self.last_any_sound = max(now, self.last_any_sound)      # 不可蓋掉「繼續錄製」設定的未來時間
+            self.watch_recording()
         self.poll_n += 1
         if self.poll_n % 20 == 0:  # 每 2 秒檢查一次會議
             try:
@@ -712,6 +914,7 @@ class App:
                     self.refresh_list(select=msg[1])
                 elif msg[0] == "error":
                     self.status("發生錯誤", 0)
+                    self.refresh_list()
                     messagebox.showerror("會議錄音工具", msg[1])
                 elif msg[0] == "call":
                     msg[1]()

@@ -14,8 +14,10 @@ from pathlib import Path
 
 import about
 import editor
+import finalize
 import keyframes
 import recorder
+import session
 import transcribe
 
 
@@ -54,6 +56,38 @@ def _media(app, d, say):
     say(f"trim ok: {editor.probe_duration(d / 'video.mp4'):.1f}s")
 
 
+def _record(app, d, say):
+    """C01、C02：錄製前檢查、暫停、強制中斷後復原（用錄製中的檔案複本模擬，等同程式突然消失）。"""
+    for level, text in recorder.precheck(d, True, bool(recorder.list_microphones()), None, True, seconds=1):
+        say(f"  檢查 {level}：{text}")
+    r = recorder.Recorder(d / "暫停", system=True, mic=bool(recorder.list_microphones()), screen=True)
+    r.start()
+    time.sleep(2.5)
+    r.pause()
+    at = r.elapsed()
+    time.sleep(1.5)
+    if r.elapsed() != at:
+        raise AssertionError("暫停期間時間還在走")
+    r.resume()
+    time.sleep(2.5)
+    crash = d / "中斷"
+    shutil.copytree(r.folder, crash, ignore=shutil.ignore_patterns(recorder.LOCK))
+    seconds = r.elapsed()
+    res = r.stop()
+    got = [editor.probe_duration(f) for f in (res["audio"], res["video"])]
+    if max(abs(x - seconds) for x in got) > 0.6 or session.load(r.folder)["pauses"][0]["at_ms"] != session.ms(at):
+        raise AssertionError(f"暫停後長度不對：預期 {seconds:.1f}，實際 {got}")
+    say(f"C01 暫停 ok：錄到 {seconds:.1f}s，聲音 {got[0]:.1f}s、畫面 {got[1]:.1f}s")
+    if not finalize.recoverable(crash):
+        raise AssertionError("中斷的錄製沒有被認出來")
+    out = finalize.recover(crash)
+    got = [editor.probe_duration(f) for f in (out["audio"], out["video"])]
+    text = finalize.describe(session.load(crash))
+    if min(got) < seconds - 2.5 or not any("異常中斷" in x for x in text):
+        raise AssertionError(f"復原不完整：{got} {text}")
+    say(f"C02 復原 ok：中斷前 {seconds:.1f}s，救回 聲音 {got[0]:.1f}s、畫面 {got[1]:.1f}s")
+
+
 class _Swap:
     """暫時換掉模組屬性，離開時復原。"""
 
@@ -88,6 +122,7 @@ def _names(app, d, say):
                (app.App, "_transcribe", fake_transcribe),
                (app.messagebox, "showerror", lambda *a, **k: errors.append(a)),
                (app.messagebox, "showinfo", lambda *a, **k: None),
+               (app.messagebox, "askyesno", lambda *a, **k: False),
                (app.meetwatch, "current_meeting", lambda: None),
                (app.meetwatch, "mic_busy_by_meeting_app", lambda: False)):
         tkroot = tk.Tk()
@@ -193,4 +228,4 @@ def _names(app, d, say):
         tkroot.destroy()
 
 
-PARTS = {"media": _media, "names": _names}
+PARTS = {"media": _media, "names": _names, "record": _record}

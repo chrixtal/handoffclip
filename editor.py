@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 import numpy as np
 import pyaudiowpatch as pyaudio
 
+import session
 from recorder import FFMPEG, NO_WINDOW
 from tooltip import tip
 
@@ -110,6 +111,12 @@ def export_clip(folder, start, end, dest, progress=None, precise=False):
             _cut(f, dest / f.name, start, end, precise)
         if (folder / "transcript.txt").exists():
             _shift_transcript(folder / "transcript.txt", dest / "transcript.txt", start, end)
+        if (folder / session.META).exists():
+            data = session.load(folder)
+            source = {"id": data["id"], "folder": folder.name, "start_ms": session.ms(start), "end_ms": session.ms(end)}
+            session.crop(data, source["start_ms"], source["end_ms"])
+            data.update(id=session.new_id(), clip_of=source)       # 新片段是另一場會議：新 ID，並記住來源位置
+            session.write_json(dest / session.META, data)
     except Exception:
         shutil.rmtree(dest, ignore_errors=True)
         raise
@@ -139,6 +146,11 @@ def trim_folder(folder, start, end, progress=None, backup=True, precise=False):
         if backup and not (bdir / t.name).exists():
             shutil.copy2(t, bdir / t.name)
         _shift_transcript(t, t, start, end)
+    meta = folder / session.META
+    if meta.exists():
+        if backup and not (bdir / meta.name).exists():
+            shutil.copy2(meta, bdir / meta.name)
+        session.update(folder, lambda m: session.crop(m, session.ms(start), session.ms(end)))
     for c in ("_waveform.npy", ENV_CACHE):
         (folder / c).unlink(missing_ok=True)
     kf = folder / "keyframes"
@@ -421,6 +433,7 @@ class Editor(tk.Toplevel):
             messagebox.showerror("檢視 / 剪輯", str(e), parent=self)
             self.close()
             return
+        self.meta = session.load(self.folder)
         self.start, self.end, self.cursor = 0.0, self.duration, 0.0
         self.v0, self.v1 = 0.0, self.duration
         self.env = None
@@ -567,7 +580,23 @@ class Editor(tk.Toplevel):
             c.create_text(x + 2, h - 2, text=fmt_p(t) if step < 1 else fmt(t), anchor="sw",
                           font=("Consolas", 8), fill="#666")
             t += step
+        self.draw_breaks()
         self.draw_overlay()
+
+    def draw_breaks(self):
+        """在波形上標出沒錄到的區段（紅底）與暫停的位置（灰色虛線）。"""
+        c = self.canvas
+        h, w = c.winfo_height(), c.winfo_width()
+        for g in self.meta["gaps"]:
+            x0, x1 = self.t2x(g["start_ms"] / 1000), self.t2x((g["end_ms"] or g["start_ms"]) / 1000)
+            if x1 >= 0 and x0 <= w:
+                c.create_rectangle(x0, 0, max(x1, x0 + 2), h - 16, fill="#ef9a9a", outline="", stipple="gray50")
+                c.create_text(max(x0, 0) + 4, h - 30, text="沒錄到", anchor="w", fill="#b71c1c", font=(FONT, 8))
+        for p in self.meta["pauses"]:
+            x = self.t2x(p["at_ms"] / 1000)
+            if 0 <= x <= w:
+                c.create_line(x, 0, x, h - 16, fill="#757575", dash=(4, 3))
+                c.create_text(x + 4, h - 30, text="暫停", anchor="w", fill="#616161", font=(FONT, 8))
 
     def draw_overlay(self):
         c = self.canvas

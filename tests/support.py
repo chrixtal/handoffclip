@@ -26,7 +26,8 @@ class FakeRecorder:
 
     def __init__(self, folder, **kw):
         self.folder, self.kw = Path(folder), kw
-        self.stopped = False
+        self.stopped = self.paused = False
+        self.alerts, self.fault, self.level = [], None, (0.0, 0.0)
         FakeRecorder.instances.append(self)
 
     def start(self):
@@ -37,7 +38,13 @@ class FakeRecorder:
             raise RuntimeError("模擬：音源初始化失敗")
 
     def levels(self):
-        return 0.0, 0.0
+        return (0.0, 0.0) if self.paused else self.level
+
+    def pause(self):
+        self.paused = True
+
+    def resume(self):
+        self.paused = False
 
     def elapsed(self):
         return 1.0
@@ -61,7 +68,7 @@ class AppCase(unittest.TestCase):
         self.write_config(self.config)
         FakeRecorder.fail_next = 0
         FakeRecorder.instances = []
-        self.errors = []
+        self.errors, self.warnings, self.asked, self.answer = [], [], [], False
         self.patches = [
             mock.patch.object(app_module, "CONFIG_PATH", self.dir / "config.json"),
             mock.patch.object(app_module, "PROMPT_PATH", self.dir / "prompt.txt"),
@@ -72,6 +79,9 @@ class AppCase(unittest.TestCase):
             mock.patch.object(app_module.messagebox, "showerror",
                               lambda *a, **k: self.errors.append(a)),
             mock.patch.object(app_module.messagebox, "showinfo", lambda *a, **k: None),
+            mock.patch.object(app_module.messagebox, "showwarning", lambda *a, **k: self.warnings.append(a)),
+            mock.patch.object(app_module.messagebox, "askyesno", lambda *a, **k: self.asked.append(a) or self.answer),
+            mock.patch.object(app_module.monitor_ui, "flash", lambda w: None),
             mock.patch.object(app_module.App, "_transcribe", self.fake_transcribe),
             mock.patch.object(app_module.meetwatch, "current_meeting", lambda: None),
             mock.patch.object(app_module.meetwatch, "mic_busy_by_meeting_app", lambda: False),

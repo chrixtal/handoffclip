@@ -133,6 +133,48 @@ def capturing_processes():
     return names
 
 
+def _device_id(dev):
+    """IMMDevice::GetId（字串由 COM 配置，用完要釋放）。"""
+    p = c_void_p()
+    _m(dev, 5, POINTER(c_void_p))(dev, byref(p))
+    try:
+        return ctypes.wstring_at(p.value)
+    finally:
+        ole32.CoTaskMemFree(p)
+
+
+def endpoints():
+    """(目前可用的音訊裝置 ID 集合, 預設喇叭 ID)。錄製中用來發現耳機 / 麥克風插拔與預設喇叭改變。
+    PortAudio 只在初始化時讀一次裝置清單，錄製中看不到變化，所以直接問 Windows。"""
+    ole32.CoInitializeEx(None, 2)
+    en, coll, dev = c_void_p(), c_void_p(), c_void_p()
+    if ole32.CoCreateInstance(byref(CLSID_MMDeviceEnumerator), None, CLSCTX_ALL,
+                              byref(IID_IMMDeviceEnumerator), byref(en)) < 0:
+        raise OSError("無法建立 MMDeviceEnumerator")
+    ids, default = set(), None
+    try:
+        _m(en, 3, c_int, wt.DWORD, POINTER(c_void_p))(en, 2, DEVICE_STATE_ACTIVE, byref(coll))   # 2 = 喇叭＋麥克風
+        n = c_uint()
+        _m(coll, 3, POINTER(c_uint))(coll, byref(n))
+        for i in range(n.value):
+            d = c_void_p()
+            _m(coll, 4, c_uint, POINTER(c_void_p))(coll, i, byref(d))
+            try:
+                ids.add(_device_id(d))
+            finally:
+                _release(d)
+        try:
+            _m(en, 4, c_int, c_int, POINTER(c_void_p))(en, 0, 0, byref(dev))     # 預設播放裝置
+            default = _device_id(dev)
+        except OSError:
+            pass            # 沒有任何喇叭
+    finally:
+        _release(dev)
+        _release(coll)
+        _release(en)
+    return frozenset(ids), default
+
+
 # ---------------- 視窗標題（判斷瀏覽器是不是在開會） ----------------
 def _window_titles():
     user32 = ctypes.windll.user32

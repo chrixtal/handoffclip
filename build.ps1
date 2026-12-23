@@ -36,7 +36,13 @@ if ($old -ne $version) {
 if ($LASTEXITCODE -ne 0) { throw "app build failed" }
 
 # 2) 準備隨身版資料夾：程式＋portable.txt＋內建 small 模型
-if (Test-Path $port) { Remove-Item $port -Recurse -Force }
+if (Test-Path $port) {
+    if (Get-ChildItem "$port\錄音" -ErrorAction SilentlyContinue) {      # 有人直接在這裡錄過：搬走，不可刪除
+        $keep = "$port`_有錄音_$(Get-Date -Format yyyyMMdd_HHmmss)"
+        Move-Item $port $keep
+        Write-Warning "隨身版資料夾裡有錄音，已保留在 $keep"
+    } else { Remove-Item $port -Recurse -Force }
+}
 Copy-Item dist\MeetingRecorder $port -Recurse
 Set-Content "$port\portable.txt" "有這個檔案就是隨身版：設定、模型、錄音都存在這個資料夾裡。" -Encoding utf8
 Copy-Item tools\portable_readme.txt "$port\使用說明.txt"
