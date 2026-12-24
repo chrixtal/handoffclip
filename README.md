@@ -99,7 +99,7 @@ dist\HandoffClip\HandoffClip.exe --selftest 結果.txt
 
 ## 回報問題
 
-請到 [Issues](https://github.com/chrixtal/meeting-recorder/issues) 說明版本、Windows 版本、操作步驟，以及預期和實際的結果。
+請到 [Issues](https://github.com/chrixtal/handoffclip/issues) 說明版本、Windows 版本、操作步驟，以及預期和實際的結果。
 **請不要附上真實會議的錄音、畫面或逐字稿**，可以用自己錄的測試內容重現。
 
 ## 原始碼導覽

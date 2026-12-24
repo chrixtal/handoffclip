@@ -13,5 +13,5 @@ TAGLINE = mark("會議錄音與問題單工具")
 OLD_NAMES = ["會議錄音工具", "会议录音工具", "Meeting Recorder", "会議録音ツール"]      # v1.8 以前，用來清掉舊捷徑
 OLD_EXES = ["MeetingRecorder"]
 APP_NAME = f"{tr(NAME)} {EDITION}".strip()
-GITHUB_URL = "https://github.com/chrixtal/meeting-recorder"
+GITHUB_URL = "https://github.com/chrixtal/handoffclip"
 CHANGELOG_URL = GITHUB_URL + "/blob/main/CHANGELOG.md"
