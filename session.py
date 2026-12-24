@@ -13,7 +13,9 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_NAME = "會議"
+from i18n import tr
+
+DEFAULT_NAME = tr("會議")
 MAX_NAME = 80            # 名稱太長會讓路徑超過 Windows 260 字元限制
 META = "meeting.json"
 SCHEMA = 1

@@ -1,6 +1,8 @@
 """滑鼠停在按鈕 / 欄位上時顯示的說明浮動視窗。"""
 import tkinter as tk
 
+import i18n
+
 DELAY_MS = 450
 
 
@@ -31,9 +33,9 @@ class Tooltip:
         self.win = tw = tk.Toplevel(w)
         tw.wm_overrideredirect(True)
         tw.attributes("-topmost", True)
-        tk.Label(tw, text=self.text, justify="left", background="#fffbe6", foreground="#333",
+        tk.Label(tw, text=i18n.flow(self.text), justify="left", background="#fffbe6", foreground="#333",
                  relief="solid", borderwidth=1, padx=8, pady=5, wraplength=420,
-                 font=("Microsoft JhengHei UI", 9)).pack()
+                 font=(i18n.FONT, 9)).pack()
         tw.update_idletasks()
         # 不要超出螢幕右邊 / 下面
         sw, sh = tw.winfo_screenwidth(), tw.winfo_screenheight()

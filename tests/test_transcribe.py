@@ -44,7 +44,7 @@ class Times(unittest.TestCase):
     def test_offline_does_not_download(self):
         d = Path(tempfile.mkdtemp(prefix="mr_model_"))
         with mock.patch.object(transcribe, "MODELS_DIR", d), mock.patch.object(transcribe, "OFFLINE", True), \
-                mock.patch("faster_whisper.utils.download_model", side_effect=OSError), \
+                mock.patch.object(transcribe, "_cached", return_value=None), \
                 mock.patch("huggingface_hub.snapshot_download") as down, mock.patch("huggingface_hub.HfApi") as api:
             with self.assertRaisesRegex(RuntimeError, "僅本機模式"):
                 transcribe.ensure_model("medium")

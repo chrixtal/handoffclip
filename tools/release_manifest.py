@@ -15,10 +15,13 @@ from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
 import audit_release  # noqa: E402
+import i18n  # noqa: E402
 from about import changelog_section  # noqa: E402
-from version import APP_NAME, VERSION  # noqa: E402
+from edition import EDITION  # noqa: E402
+from version import EXE, NAME, VERSION  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+APP_NAME = f"{NAME} {EDITION}".strip()          # 成品檔名固定用中文原名，和這台電腦的介面語言無關
 FILE = APP_NAME.replace(" ", "")
 NAMES = {"安裝版": f"{FILE}_安裝程式.exe", "免安裝隨身版": f"{FILE}_隨身版.zip"}
 ENTRY = "_internal/CHANGELOG.md"
@@ -65,8 +68,8 @@ def build(dist, words=()):
             raise SystemExit(f"{name} 是已封鎖的舊檔")
         files.append({"kind": kind, "name": name, "bytes": p.stat().st_size, "sha256": digest})
     commit, dirty = source()
-    problems = audit_release.audit_build(dist / "MeetingRecorder", words)
-    title, notes = changelog_section(VERSION)
+    problems = audit_release.audit_build(dist / EXE, words)
+    title, notes = changelog_section(VERSION, i18n.SOURCE)
     return {"app": APP_NAME, "version": VERSION, "title": title, "date": date.today().isoformat(), "commit": commit,
             "uncommitted_changes": dirty, "audit_problems": len(problems), "status": "候選版，尚未核准發行", "files": files, "notes": notes}, problems
 

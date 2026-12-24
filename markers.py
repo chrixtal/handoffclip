@@ -6,11 +6,12 @@ import re
 import time
 from pathlib import Path
 
+from i18n import mark, tr
 import session
 
-KINDS = ["重點", "問題", "決議", "待辦"]
+KINDS = [mark("重點"), mark("問題"), mark("決議"), mark("待辦")]      # 存檔用原文，顯示時再用 tr()
 BEFORE, AFTER = 30, 15        # 預設往前 30 秒、往後 15 秒
-TBD = "待確認"
+TBD = tr("待確認")
 
 
 def new(at_ms, before=BEFORE, after=AFTER, kind="重點", **fields):
@@ -45,10 +46,10 @@ def span(marker, duration_ms):
     start, end = at - marker["before_ms"], at + marker["after_ms"]
     note = []
     if start < 0:
-        note.append(f"前面少 {-start / 1000:.0f} 秒（已到開頭）")
+        note.append(tr("前面少 {x:.0f} 秒（已到開頭）", x=-start / 1000))
     if end > duration_ms:
-        note.append(f"後面少 {(end - duration_ms) / 1000:.0f} 秒（已到結尾）")
-    return max(0, start), min(end, duration_ms), "、".join(note)
+        note.append(tr("後面少 {end:.0f} 秒（已到結尾）", end=(end - duration_ms) / 1000))
+    return max(0, start), min(end, duration_ms), tr("、").join(note)
 
 
 def transcript(folder):

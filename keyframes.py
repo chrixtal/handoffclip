@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from i18n import tr
 from recorder import FFMPEG, NO_WINDOW
 
 TILE_W, TILE_H = 800, 450      # 每格大小（拼成 2×2 = 1600×900，接近 AI 會自動縮圖的上限，不浪費 token）
@@ -67,7 +68,7 @@ def extract(video, folder=None, max_sheets=DEFAULT_MAX_SHEETS, duration=None, pr
     cand_dir = out / "_cand"
     cand_dir.mkdir(parents=True)
     say = progress or (lambda frac, msg: None)
-    say(0.0, "擷取關鍵畫面中…")
+    say(0.0, tr("擷取關鍵畫面中…"))
 
     vf = (f"fps=1/{SAMPLE_EVERY},scale={TILE_W}:{TILE_H}:force_original_aspect_ratio=decrease,"
           f"pad={TILE_W}:{TILE_H}:(ow-iw)/2:(oh-ih)/2")
@@ -98,7 +99,7 @@ def extract(video, folder=None, max_sheets=DEFAULT_MAX_SHEETS, duration=None, pr
                 cands.append((t, score, f))
                 last_small, last_t = small, t
             if duration:
-                say(min(t / duration, 0.99), f"擷取關鍵畫面中… {_fmt(t)} / {_fmt(duration)}（已找到 {len(cands)} 個畫面）")
+                say(min(t / duration, 0.99), tr("擷取關鍵畫面中… {time} / {time2}（已找到 {n} 個畫面）", time=_fmt(t), time2=_fmt(duration), n=len(cands)))
     finally:
         proc.kill()
     if not cands:   # 很短的影片：fps 濾鏡可能一張都不輸出，改抓第一格
@@ -112,7 +113,7 @@ def extract(video, folder=None, max_sheets=DEFAULT_MAX_SHEETS, duration=None, pr
             cands.append((0, 1.0, f))
     if not cands:
         shutil.rmtree(out, ignore_errors=True)
-        raise RuntimeError("讀不到影片畫面。")
+        raise RuntimeError(tr("讀不到影片畫面。"))
 
     # 超過可上傳的數量：保留變化最大的（第一張一定保留），再依時間排序
     per_sheet = COLS * ROWS
@@ -135,14 +136,14 @@ def extract(video, folder=None, max_sheets=DEFAULT_MAX_SHEETS, duration=None, pr
             d.rectangle((box[0] - 4, box[1] - 4, box[2] + 4, box[3] + 4), fill=(200, 30, 30))
             d.text((x + 8, y + 8), label, font=font, fill="white")
             d.rectangle((x, y, x + TILE_W - 1, y + TILE_H - 1), outline=(90, 90, 90), width=2)
-            index.append(f"圖{n}-{k + 1}　[{_fmt(t)}]")
+            index.append(tr("圖{n}-{k}　[{time}]", n=n, k=k + 1, time=_fmt(t)))
         path = out / f"{n:02d}_{_fmt(group[0][0]).replace(':', '')}-{_fmt(group[-1][0]).replace(':', '')}.jpg"
         sheet.save(path, quality=82)
         sheets.append(path)
     shutil.rmtree(cand_dir, ignore_errors=True)
     text = "\n".join(index)
     (out / "index.txt").write_text(text + "\n", encoding="utf-8")
-    say(1.0, f"關鍵畫面完成：{len(cands)} 個畫面 → {len(sheets)} 張拼貼圖")
+    say(1.0, tr("關鍵畫面完成：{n} 個畫面 → {n2} 張拼貼圖", n=len(cands), n2=len(sheets)))
     return sheets, text
 
 
@@ -155,7 +156,6 @@ def existing(folder):
 
 
 def prompt_note(sheets, index):
-    return (f"\n\n另外附上 {len(sheets)} 張會議畫面截圖拼貼（每張 {COLS}×{ROWS} 格，"
-            "每格左上角紅底白字是「圖號 + 時間」）。請對照逐字稿的時間戳使用這些畫面："
-            "辨識發言者姓名（例如視訊會議畫面上標示正在說話的人）、簡報 / 螢幕分享的內容、數字與圖表，"
-            "並在會議記錄中引用對應的圖號。\n畫面索引：\n" + index)
+    return (tr("\n\n"
+               "另外附上 {n} 張會議畫面截圖拼貼（每張 {COLS}×{ROWS} 格，每格左上角紅底白字是「圖號 + 時間」）。請對照逐字稿的時間戳使用這些畫面：辨識發言者姓名（例如視訊會議畫面上標示正在說話的人）、簡報 / 螢幕分享的內容、數字與圖表，並在會議記錄中引用對應的圖號。\n"
+               "畫面索引：\n", n=len(sheets), COLS=COLS, ROWS=ROWS) + index)

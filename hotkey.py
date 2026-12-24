@@ -4,6 +4,8 @@ import re
 import threading
 from ctypes import wintypes
 
+from i18n import tr
+
 MODS = {"alt": 1, "ctrl": 2, "shift": 4, "win": 8}
 NOREPEAT = 0x4000            # 按住不放只算一次
 WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
@@ -20,11 +22,11 @@ def parse(text):
         elif key is None and re.fullmatch(r"[A-Za-z0-9]|F([1-9]|1[0-2])", p, re.I):
             key = p.upper()
         else:
-            raise ValueError(f"看不懂「{p}」。請用 Ctrl、Alt、Shift、Win 加上英文字母、數字或 F1～F12。")
+            raise ValueError(tr("看不懂「{p}」。請用 Ctrl、Alt、Shift、Win 加上英文字母、數字或 F1～F12。", p=p))
     if not key:
-        raise ValueError("少了主要按鍵，例如 Ctrl+Alt+M 的 M。")
+        raise ValueError(tr("少了主要按鍵，例如 Ctrl+Alt+M 的 M。"))
     if not mods & (1 | 2 | 8) and len(key) == 1:
-        raise ValueError("至少要搭配 Ctrl、Alt 或 Win，否則會影響平常打字。")
+        raise ValueError(tr("至少要搭配 Ctrl、Alt 或 Win，否則會影響平常打字。"))
     vk = 0x6F + int(key[1:]) if len(key) > 1 else ord(key)
     label = "+".join([n.capitalize() for n in ("ctrl", "alt", "shift", "win") if mods & MODS[n]] + [key])
     return mods, vk, label

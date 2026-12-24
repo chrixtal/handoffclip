@@ -4,8 +4,11 @@ import tkinter as tk
 from ctypes import wintypes
 from tkinter import ttk
 
+import i18n
+from i18n import tr
+
 user32 = ctypes.windll.user32
-FONT = "Microsoft JhengHei UI"
+FONT = i18n.FONT
 
 
 class _LastInput(ctypes.Structure):
@@ -52,18 +55,18 @@ class SilencePrompt(tk.Toplevel):
 
     def __init__(self, master, minutes, on_keep, on_stop):
         super().__init__(master)
-        self.title("還要繼續錄嗎？")
+        self.title(tr("還要繼續錄嗎？"))
         self.attributes("-topmost", True)
         self.resizable(False, False)
         f = ttk.Frame(self, padding=14)
         f.pack()
-        ttk.Label(f, text=f"已經 {minutes} 分鐘沒有聲音，仍在錄製中。", font=(FONT, 11, "bold")).pack(anchor="w")
+        ttk.Label(f, text=tr("已經 {minutes} 分鐘沒有聲音，仍在錄製中。", minutes=minutes), font=(FONT, 11, "bold")).pack(anchor="w")
         self.msg = ttk.Label(f, text="")
         self.msg.pack(anchor="w", pady=(4, 10))
         row = ttk.Frame(f)
         row.pack(fill="x")
-        ttk.Button(row, text="繼續錄製", command=on_keep).pack(side="right")
-        ttk.Button(row, text="停止並存檔", command=on_stop).pack(side="right", padx=6)
+        ttk.Button(row, text=tr("繼續錄製"), command=on_keep).pack(side="right")
+        ttk.Button(row, text=tr("停止並存檔"), command=on_stop).pack(side="right", padx=6)
         self.protocol("WM_DELETE_WINDOW", on_keep)
         self.update_idletasks()
         x = self.winfo_screenwidth() - self.winfo_reqwidth() - 24
@@ -73,9 +76,9 @@ class SilencePrompt(tk.Toplevel):
 
     def countdown(self, seconds):
         if seconds is None:
-            self.msg.config(text="偵測到你正在使用電腦，不會自動停止。")
+            self.msg.config(text=tr("偵測到你正在使用電腦，不會自動停止。"))
         else:
-            self.msg.config(text=f"沒有回應的話，約 {max(1, round(seconds / 60))} 分鐘後自動停止並存檔。")
+            self.msg.config(text=tr("沒有回應的話，約 {max} 分鐘後自動停止並存檔。", max=max(1, round(seconds / 60))))
 
 
 class Toast(tk.Toplevel):

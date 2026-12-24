@@ -1,4 +1,5 @@
 """測試共用工具：用暫存資料夾與假的錄音引擎建立 App，不碰使用者的設定、錄音與麥克風。"""
+import gc
 import json
 import shutil
 import sys
@@ -73,6 +74,7 @@ class AppCase(unittest.TestCase):
             mock.patch.object(app_module, "CONFIG_PATH", self.dir / "config.json"),
             mock.patch.object(app_module, "PROMPT_PATH", self.dir / "prompt.txt"),
             mock.patch.object(app_module, "DEFAULT_OUT", self.out),
+            mock.patch.object(app_module.speech_models, "SPEED_PATH", self.dir / "speed.json"),
             mock.patch.object(app_module.recorder, "Recorder", FakeRecorder),
             mock.patch.object(app_module.recorder, "list_microphones",
                               lambda: [{"name": "測試麥克風", "default": True}]),
@@ -95,7 +97,8 @@ class AppCase(unittest.TestCase):
         cfg = {"output_dir": str(self.out), "auto_meeting": True, "seen_version": app_module.VERSION, **extra}
         (self.dir / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
 
-    def fake_transcribe(self, folder):
+    def fake_transcribe(self, folder, model=None):
+        self.used_model = model
         if self.gate:
             self.gate.wait(10)
         (folder / "transcript.txt").write_text(f"[00:00:00] 逐字稿 {folder.name}\n", encoding="utf-8")
@@ -126,6 +129,9 @@ class AppCase(unittest.TestCase):
         for p in reversed(self.patches):
             p.stop()
         shutil.rmtree(self.dir, ignore_errors=True)
+        # 用過的視窗變數要在這裡（主執行緒）回收。測試沒有跑 mainloop，留到下一個測試才被背景執行緒回收的話，每個會卡 1 秒
+        self.app = None
+        gc.collect()
 
     # ---- 操作 ----
     def pump(self, until=None, timeout=5):

@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 import editor  # noqa: E402
 import keyframes  # noqa: E402
 import recorder  # noqa: E402
+import speech_models  # noqa: E402
 import transcribe  # noqa: E402
 
 SR = 16000
@@ -62,6 +63,9 @@ class Long(unittest.TestCase):
     def setUpClass(cls):
         d = cls.d = Path(tempfile.mkdtemp(prefix="mr_long_"))
         cls.addClassCleanup(shutil.rmtree, d, True)
+        speed = mock.patch.object(speech_models, "SPEED_PATH", d / "speed.json")
+        speed.start()
+        cls.addClassCleanup(speed.stop)
         folder = d / "2026-12-24_0900_長會議"
         folder.mkdir()
         *short, long = speak(SHORT + [LONG], d)

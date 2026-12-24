@@ -19,6 +19,7 @@ import imageio_ffmpeg
 import numpy as np
 import pyaudiowpatch as pyaudio
 
+from i18n import tr
 import finalize
 import session
 
@@ -28,7 +29,7 @@ MB = 1024 * 1024
 RESERVE = 300 * MB      # 停止後合成成品至少要留的空間（錄影另外加上錄影檔大小）
 MIC_STALL = 5           # 麥克風幾秒沒送資料就視為中斷（loopback 沒聲音時本來就不送，不能用這個判斷）
 LOCK = "_recording.lock"  # 從開始到合成完成都開著，讓另一個程式視窗知道這場還在用（暫停時片段檔是關閉的）
-TRACK_NAMES = {"system": "會議聲音", "mic": "麥克風", "screen": "錄螢幕"}
+TRACK_NAMES = {"system": tr("會議聲音"), "mic": tr("麥克風"), "screen": tr("錄螢幕")}
 
 
 def list_microphones():
@@ -64,10 +65,10 @@ def precheck(folder, system, mic, mic_name=None, screen=False, seconds=1.5):
         probe.write_bytes(b"x")
         probe.unlink()
         minutes = free_minutes(folder, screen)
-        text = f"儲存空間：大約還能錄 {minutes / 60:.0f} 小時" if minutes >= 120 else f"儲存空間：大約只能再錄 {minutes:.0f} 分鐘"
+        text = tr("儲存空間：大約還能錄 {minutes:.0f} 小時", minutes=minutes / 60) if minutes >= 120 else tr("儲存空間：大約只能再錄 {minutes:.0f} 分鐘", minutes=minutes)
         out.append(("fail" if minutes < 5 else "warn" if minutes < 120 else "ok", text))
     except OSError as e:
-        out.append(("fail", f"儲存位置無法寫入：{e}"))
+        out.append(("fail", tr("儲存位置無法寫入：{e}", e=e)))
     if screen:
         out.append(_check_screen_grab())
     if system or mic:
@@ -78,7 +79,7 @@ def precheck(folder, system, mic, mic_name=None, screen=False, seconds=1.5):
 def _check_screen_grab():
     r = subprocess.run([FFMPEG, "-hide_banner", "-f", "gdigrab", "-framerate", "8", "-i", "desktop", "-frames:v", "1",
                         "-f", "null", "-"], capture_output=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
-    return ("ok", "螢幕：可以擷取") if r.returncode == 0 else ("fail", "螢幕：無法擷取畫面（可能在鎖定畫面，或被系統權限擋住）")
+    return ("ok", tr("螢幕：可以擷取")) if r.returncode == 0 else ("fail", tr("螢幕：無法擷取畫面（可能在鎖定畫面，或被系統權限擋住）"))
 
 
 def _check_audio_devices(system, mic, mic_name, seconds):
@@ -93,25 +94,25 @@ def _check_audio_devices(system, mic, mic_name, seconds):
                 dev = rec._find_mic() if key == "mic" else rec._find_loopback()
                 tracks.append((key, _Track(rec.p, dev, rec.folder / f"{key}.wav", time.monotonic())))
             except Exception as e:
-                out.append(("fail", f"{TRACK_NAMES[key]}：{e}"))
+                out.append(("fail", tr("{TRACK_NAMES}：{e}", TRACK_NAMES=TRACK_NAMES[key], e=e)))
         peak, end = {}, time.monotonic() + seconds
         while tracks and time.monotonic() < end:
             time.sleep(0.05)
-            for key, tr in tracks:
-                peak[key] = max(peak.get(key, 0.0), tr.level)
-        for key, tr in tracks:
-            tr.close(time.monotonic(), pad=False)
-            name = tr.device_name.replace(" [Loopback]", "")
-            if key == "mic" and mic_name and tr.device_name != mic_name:
-                out.append(("warn", f"麥克風：找不到「{mic_name}」，會改用「{name}」"))
-            elif key == "mic" and not tr.frames:
-                out.append(("fail", f"麥克風：「{name}」沒有送出聲音資料，請重新接上或換一支"))
+            for key, trk in tracks:
+                peak[key] = max(peak.get(key, 0.0), trk.level)
+        for key, trk in tracks:
+            trk.close(time.monotonic(), pad=False)
+            name = trk.device_name.replace(" [Loopback]", "")
+            if key == "mic" and mic_name and trk.device_name != mic_name:
+                out.append(("warn", tr("麥克風：找不到「{mic_name}」，會改用「{name}」", mic_name=mic_name, name=name)))
+            elif key == "mic" and not trk.frames:
+                out.append(("fail", tr("麥克風：「{name}」沒有送出聲音資料，請重新接上或換一支", name=name)))
             elif key == "mic" and peak[key] == 0:
-                out.append(("warn", f"麥克風：「{name}」完全沒有聲音，可能被靜音"))
+                out.append(("warn", tr("麥克風：「{name}」完全沒有聲音，可能被靜音", name=name)))
             elif key == "mic":
-                out.append(("ok", f"麥克風：「{name}」有收到聲音"))
+                out.append(("ok", tr("麥克風：「{name}」有收到聲音", name=name)))
             else:      # 沒有播放聲音時收不到資料是正常的，只能說明會錄哪個裝置
-                out.append(("ok", f"會議聲音：錄「{name}」播放的聲音" + ("（目前有聲音）" if peak[key] > 0.001 else "（目前沒有播放）")))
+                out.append(("ok", tr("會議聲音：錄「{name}」播放的聲音", name=name) + (tr("（目前有聲音）") if peak[key] > 0.001 else tr("（目前沒有播放）"))))
     finally:
         rec.p.terminate()
         shutil.rmtree(rec.folder, ignore_errors=True)
@@ -177,7 +178,7 @@ class WavWriter:
 
     def write(self, data):
         if self.f.write(data) != len(data):
-            raise OSError(28, "磁碟空間不足")
+            raise OSError(28, tr("磁碟空間不足"))
         self.size += len(data)
 
     def sync(self):
@@ -330,7 +331,7 @@ class _Screen:
             time.sleep(0.03)
         self.close()
         tail = self.log_path.read_bytes()[-300:].decode("utf-8", "replace").strip()
-        raise RuntimeError(f"螢幕錄影啟動失敗：{tail or 'ffmpeg 沒有回應'}")
+        raise RuntimeError(tr("螢幕錄影啟動失敗：{x}", x=tail or tr('ffmpeg 沒有回應')))
 
     def alive(self):
         return self.proc.poll() is None
@@ -409,7 +410,7 @@ class Recorder:
             path.unlink(missing_ok=True)
             if strict:
                 raise
-            self._gap("screen", "無法擷取螢幕畫面")
+            self._gap("screen", tr("無法擷取螢幕畫面"))
             return None
         self._add_clip("screen", path, self.clock.now(self.screen.t0))
         self._end_gap("screen")
@@ -426,15 +427,15 @@ class Recorder:
             t0 = time.monotonic()
             try:
                 dev = self._find_mic() if track == "mic" else self._find_loopback()
-                tr = _Track(self.p, dev, path, t0)
+                trk = _Track(self.p, dev, path, t0)
             except Exception as e:
                 if strict:
                     raise
-                self._gap(track, f"找不到可用的裝置（{e}）")
+                self._gap(track, tr("找不到可用的裝置（{e}）", e=e))
                 continue
-            self.tracks[track] = tr
-            self._add_clip(track, path, self.clock.now(t0), device=tr.device_name)
-            self._end_gap(track, tr.device_name)
+            self.tracks[track] = trk
+            self._add_clip(track, path, self.clock.now(t0), device=trk.device_name)
+            self._end_gap(track, trk.device_name)
 
     def _add_clip(self, track, path, start, **extra):
         self.clips.append({"track": track, "file": path.name, "start_ms": session.ms(start), **extra})
@@ -443,7 +444,7 @@ class Recorder:
         try:
             return self.p.get_default_wasapi_loopback()
         except Exception as e:
-            raise RuntimeError(f"找不到可錄製的系統聲音輸出裝置：{e}")
+            raise RuntimeError(tr("找不到可錄製的系統聲音輸出裝置：{e}", e=e))
 
     def _find_mic(self):
         wasapi = self.p.get_host_api_info_by_type(pyaudio.paWASAPI)
@@ -455,7 +456,7 @@ class Recorder:
                     return d
         idx = wasapi.get("defaultInputDevice", -1)
         if idx < 0:
-            raise RuntimeError("找不到麥克風，請確認麥克風已接上，或取消勾選「麥克風」。")
+            raise RuntimeError(tr("找不到麥克風，請確認麥克風已接上，或取消勾選「麥克風」。"))
         return self.p.get_device_info_by_index(idx)
 
     def _unlock(self):
@@ -469,12 +470,12 @@ class Recorder:
 
     # ---------- 關閉 ----------
     def _close_audio(self, t_end, lost=()):
-        for tr in self.tracks.values():
-            tr.cut(t_end)                       # 兩軌先一起截止，再慢慢關
-        for name, tr in self.tracks.items():
-            tr.close(t_end, pad=name not in lost)
-            if tr.error and not self.fault:
-                self.fault = _disk_reason(tr.error)
+        for trk in self.tracks.values():
+            trk.cut(t_end)                       # 兩軌先一起截止，再慢慢關
+        for name, trk in self.tracks.items():
+            trk.close(t_end, pad=name not in lost)
+            if trk.error and not self.fault:
+                self.fault = _disk_reason(trk.error)
         self.tracks = {}
         if self.p:
             self.p.terminate()
@@ -496,21 +497,21 @@ class Recorder:
         gap = {"track": track, "start_ms": start, "end_ms": None, "reason": reason}
         self.gaps.append(gap)
         self.open_gaps[track] = gap
-        self.alerts.append(f"{TRACK_NAMES[track]}從 {finalize.clock(start)} 起沒有錄到：{reason}")
+        self.alerts.append(tr("{TRACK_NAMES}從 {time} 起沒有錄到：{reason}", TRACK_NAMES=TRACK_NAMES[track], time=finalize.clock(start), reason=reason))
 
     def _end_gap(self, track, device=None):
         gap = self.open_gaps.pop(track, None)
         if gap:
             gap["end_ms"] = session.ms(self.clock.now())
-            self.alerts.append(f"{TRACK_NAMES[track]}已恢復錄製" + (f"（{device}）" if device else "")
-                               + f"，缺口 {finalize.clock(gap['start_ms'])}～{finalize.clock(gap['end_ms'])}")
+            self.alerts.append(tr("{TRACK_NAMES}已恢復錄製", TRACK_NAMES=TRACK_NAMES[track]) + (tr("（{device}）", device=device) if device else "")
+                               + tr("，缺口 {time}～{time2}", time=finalize.clock(gap['start_ms']), time2=finalize.clock(gap['end_ms'])))
 
     # ---------- 暫停 ----------
     def pause(self):
         now = time.monotonic()
         if self.running and not self.paused:
-            for tr in list(self.tracks.values()):
-                tr.cut(now)          # 先截止再等鎖：監看執行緒可能正在重開裝置，按下暫停後不可多錄
+            for trk in list(self.tracks.values()):
+                trk.cut(now)          # 先截止再等鎖：監看執行緒可能正在重開裝置，按下暫停後不可多錄
         with self.lock:
             if self.paused or not self.running:
                 return
@@ -556,7 +557,7 @@ class Recorder:
             except OSError as e:
                 self.fault = self.fault or _disk_reason(e)
             except Exception as e:      # 監看本身出錯不可中斷錄製
-                self.alerts.append(f"監看錄製狀態時發生錯誤：{e}")
+                self.alerts.append(tr("監看錄製狀態時發生錯誤：{e}", e=e))
 
     def _after_sleep(self, seconds):
         """睡眠期間沒有錄到東西，時間軸也不計；醒來後開新片段接續。"""
@@ -567,8 +568,8 @@ class Recorder:
         self._close(t_end)
         at = session.ms(self.clock.now())
         self.gaps.append({"track": "all", "start_ms": at, "end_ms": at, "wall_seconds": round(seconds),
-                          "reason": "電腦睡眠"})
-        self.alerts.append(f"電腦睡眠約 {seconds / 60:.0f} 分鐘，這段時間沒有錄到（位置 {finalize.clock(at)}）")
+                          "reason": tr("電腦睡眠")})
+        self.alerts.append(tr("電腦睡眠約 {seconds:.0f} 分鐘，這段時間沒有錄到（位置 {time}）", seconds=seconds / 60, time=finalize.clock(at)))
         self._open()
 
     def _check_screen(self, n):
@@ -577,20 +578,20 @@ class Recorder:
         if self.screen and not self.screen.alive():
             self.screen.close()
             self.screen = None
-            self._gap("screen", "螢幕擷取中斷（可能是鎖定畫面或系統權限視窗）")
+            self._gap("screen", tr("螢幕擷取中斷（可能是鎖定畫面或系統權限視窗）"))
         if not self.screen and n % 5 == 0:
             self._open_screen()
 
     def _check_audio(self, changed, n):
         if "system" in self.tracks:
             self.tracks["system"].fill_silence()
-        lost = [k for k, tr in self.tracks.items() if not tr.error and not tr.alive(mic=k == "mic")]
-        for tr in self.tracks.values():
-            if tr.error:
-                self.fault = _disk_reason(tr.error)
+        lost = [k for k, trk in self.tracks.items() if not trk.error and not trk.alive(mic=k == "mic")]
+        for trk in self.tracks.values():
+            if trk.error:
+                self.fault = _disk_reason(trk.error)
                 return 0
         for k in lost:
-            self._gap(k, "裝置已中斷")
+            self._gap(k, tr("裝置已中斷"))
         # 有來源缺席或預設喇叭換了：裝置清單有變動（且穩定 2 秒）才重開，避免一直打斷正常的那一軌
         now = _endpoints()
         need = now != self.devices and (any(k in self.open_gaps for k in ("system", "mic"))
@@ -606,30 +607,30 @@ class Recorder:
         return changed
 
     def _mic_is_substitute(self):
-        tr = self.tracks.get("mic")
-        return bool(tr and self.mic_name and tr.device_name != self.mic_name)
+        trk = self.tracks.get("mic")
+        return bool(trk and self.mic_name and trk.device_name != self.mic_name)
 
     def _check_disk(self):
         free = shutil.disk_usage(self.folder).free
         need = RESERVE + sum(f.stat().st_size for f in self.folder.glob("_screen_*.mkv"))
         if free < need:
-            self.fault = f"儲存空間不足（只剩 {free // MB:,} MB）"
+            self.fault = tr("儲存空間不足（只剩 {free:,} MB）", free=free // MB)
         elif free < need * 2 and not self._warned_low:
             self._warned_low = True
-            self.alerts.append(f"儲存空間快滿了（剩 {free // MB:,} MB），低於 {need // MB:,} MB 時會自動停止並存檔")
+            self.alerts.append(tr("儲存空間快滿了（剩 {free:,} MB），低於 {need:,} MB 時會自動停止並存檔", free=free // MB, need=need // MB))
 
     # ---------- 即時狀態 ----------
     def levels(self):
-        tr = self.tracks
-        return tuple(tr[k].level if k in tr else 0.0 for k in ("system", "mic"))
+        trk = self.tracks
+        return tuple(trk[k].level if k in trk else 0.0 for k in ("system", "mic"))
 
     def elapsed(self):
         return self.clock.now()
 
     def _save(self, state, sync=False):
         if sync:
-            for tr in list(self.tracks.values()):
-                tr.wav.sync()
+            for trk in list(self.tracks.values()):
+                trk.wav.sync()
         now = session.ms(self.clock.now())
 
         def change(m):
@@ -643,8 +644,8 @@ class Recorder:
     def stop(self):
         """停止擷取並合成輸出檔。回傳 {'audio': Path|None, 'video': Path|None}。"""
         t_end = time.monotonic()
-        for tr in list(self.tracks.values()):
-            tr.cut(t_end)
+        for trk in list(self.tracks.values()):
+            trk.cut(t_end)
         self._stop.set()
         try:
             return self._finish(t_end)
@@ -661,15 +662,14 @@ class Recorder:
                 self._save("processing")
                 session.update(self.folder, lambda m: m.update(duration_ms=session.ms(self.clock.now())))
             except OSError as e:
-                raise RuntimeError(f"{_disk_reason(e)}。已寫入的部分保留在原位置，"
-                                   "磁碟恢復後可在會議清單按右鍵「復原錄製」。")
+                raise RuntimeError(tr("{disk_reason}。已寫入的部分保留在原位置，磁碟恢復後可在會議清單按右鍵「復原錄製」。", disk_reason=_disk_reason(e)))
         return finalize.build(self.folder)
 
 
 def _disk_reason(e):
     if getattr(e, "errno", None) == 28 or getattr(e, "winerror", None) in (39, 112):
-        return "儲存空間不足，無法繼續寫入"
-    return f"儲存位置無法寫入（磁碟可能已移除）：{e}"
+        return tr("儲存空間不足，無法繼續寫入")
+    return tr("儲存位置無法寫入（磁碟可能已移除）：{e}", e=e)
 
 
 def _endpoints():

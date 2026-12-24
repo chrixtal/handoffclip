@@ -2,7 +2,7 @@
 
 用法：
     python tools/audit_release.py <原始碼資料夾>
-    python tools/audit_release.py --build <打包後的程式資料夾，裡面有 MeetingRecorder.exe>
+    python tools/audit_release.py --build <打包後的程式資料夾，裡面有 HandoffClip.exe>
     兩者都可以加 --words <文字檔>：一行一個客戶名稱、專案代號或私有模組名稱（這份檔案本身不要放進專案）
 
 會檢查：錄音、影像、逐字稿、設定等使用者資料；個人資料夾路徑；Email；金鑰；指定的字詞；
@@ -16,8 +16,11 @@ import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from version import EXE  # noqa: E402
+
 USER_FILES = {".m4a", ".mp4", ".wav", ".mp3", ".mkv", ".npy", ".bin", ".pem", ".key", ".pfx", ".p12", ".env", ".zip", ".exe", ".db", ".log"}
-USER_NAMES = {"config.json", "prompt.txt", "transcript.txt", "meeting.json", "credentials.json", "claude.md"}
+USER_NAMES = {"config.json", "prompt.txt", "speed.json", "transcript.txt", "meeting.json", "credentials.json", "claude.md"}
 TEXT = {".py", ".md", ".txt", ".ps1", ".bat", ".json", ".toml", ".yml", ".yaml", ".html", ".css", ".js", ""}
 PATTERNS = [
     ("個人資料夾路徑", re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+(?!Public\b|Default\b|<|\{|%|\$)[^\\/\s\"'<>|]+", re.I)),
@@ -93,7 +96,7 @@ def audit_build(folder, words=()):
     from PyInstaller.archive.readers import CArchiveReader
     folder, problems = Path(folder), []
     own, known = known_modules()
-    exe = CArchiveReader(str(folder / "MeetingRecorder.exe"))
+    exe = CArchiveReader(str(folder / f"{EXE}.exe"))
     codes = {}
     for name, entry in exe.toc.items():
         if entry[-1] == "s":

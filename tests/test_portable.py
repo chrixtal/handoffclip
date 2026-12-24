@@ -17,7 +17,7 @@ import sys, time, json, subprocess, tkinter as tk
 from pathlib import Path
 base, step, root_dir = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 sys.path.insert(0, root_dir)
-sys.frozen, sys.executable = True, str(base / "MeetingRecorder.exe")
+sys.frozen, sys.executable = True, str(base / "HandoffClip.exe")
 import app, editor, issue, markers, session
 app.about.show_whats_new = lambda *a, **k: None
 assert app.PORTABLE and app.DATA_DIR == base / "data", app.DATA_DIR

@@ -14,23 +14,25 @@ import ctypes.wintypes as wt
 import os
 from ctypes import HRESULT, POINTER, WINFUNCTYPE, byref, c_int, c_uint, c_ulong, c_ushort, c_ubyte, c_void_p
 
+from i18n import tr
+
 # 程式檔名（小寫）→ 顯示名稱
 APPS = {
     "zoom.exe": "Zoom", "ms-teams.exe": "Teams", "teams.exe": "Teams",
     "webex.exe": "Webex", "ciscocollabhost.exe": "Webex", "atmgr.exe": "Webex", "webexmta.exe": "Webex",
     "slack.exe": "Slack", "discord.exe": "Discord", "skype.exe": "Skype",
     "linecall.exe": "LINE", "line.exe": "LINE",
-    "voovmeetingapp.exe": "VooV 會議", "wemeetapp.exe": "騰訊會議",
-    "dingtalk.exe": "釘釘", "tblive.exe": "釘釘", "feishu.exe": "飛書", "lark.exe": "Lark",
+    "voovmeetingapp.exe": tr("VooV 會議"), "wemeetapp.exe": tr("騰訊會議"),
+    "dingtalk.exe": tr("釘釘"), "tblive.exe": tr("釘釘"), "feishu.exe": tr("飛書"), "lark.exe": "Lark",
     "gotomeeting.exe": "GoTo Meeting", "g2mcomm.exe": "GoTo Meeting",
-    "weixin.exe": "微信", "wechat.exe": "微信", "telegram.exe": "Telegram", "whatsapp.exe": "WhatsApp",
+    "weixin.exe": tr("微信"), "wechat.exe": tr("微信"), "telegram.exe": "Telegram", "whatsapp.exe": "WhatsApp",
 }
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe",
             "msedgewebview2.exe"}
 SELF = {"python.exe", "pythonw.exe", "meetingrecorder.exe"}
 # 瀏覽器視窗標題關鍵字 → 顯示名稱
 WEB_MEETINGS = [("meet", "Google Meet"), ("teams", "Teams"), ("zoom", "Zoom"), ("webex", "Webex"),
-                ("jitsi", "Jitsi"), ("whereby", "Whereby"), ("會議", "線上會議"), ("meeting", "線上會議")]
+                ("jitsi", "Jitsi"), ("whereby", "Whereby")] + [(w, tr("線上會議")) for w in ("會議", "会议", "会議", "ミーティング", "meeting")]
 
 # ---------------- WASAPI（純 ctypes，不需額外套件） ----------------
 ole32, kernel32 = ctypes.windll.ole32, ctypes.windll.kernel32
@@ -87,7 +89,7 @@ def capturing_processes():
     en, coll = c_void_p(), c_void_p()
     if ole32.CoCreateInstance(byref(CLSID_MMDeviceEnumerator), None, CLSCTX_ALL,
                               byref(IID_IMMDeviceEnumerator), byref(en)) < 0:
-        raise OSError("無法建立 MMDeviceEnumerator")
+        raise OSError(tr("無法建立 MMDeviceEnumerator"))
     try:
         _m(en, 3, c_int, wt.DWORD, POINTER(c_void_p))(en, E_CAPTURE, DEVICE_STATE_ACTIVE, byref(coll))
         n = c_uint()
@@ -150,7 +152,7 @@ def endpoints():
     en, coll, dev = c_void_p(), c_void_p(), c_void_p()
     if ole32.CoCreateInstance(byref(CLSID_MMDeviceEnumerator), None, CLSCTX_ALL,
                               byref(IID_IMMDeviceEnumerator), byref(en)) < 0:
-        raise OSError("無法建立 MMDeviceEnumerator")
+        raise OSError(tr("無法建立 MMDeviceEnumerator"))
     ids, default = set(), None
     try:
         _m(en, 3, c_int, wt.DWORD, POINTER(c_void_p))(en, 2, DEVICE_STATE_ACTIVE, byref(coll))   # 2 = 喇叭＋麥克風

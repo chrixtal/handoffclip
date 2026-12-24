@@ -12,12 +12,15 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+import i18n
 from finalize import clock
+from i18n import tr
 from recorder import FFMPEG, NO_WINDOW
+from version import APP_NAME
 
 CSS = """
 *{box-sizing:border-box}
-body{font:16px/1.7 "Microsoft JhengHei UI","Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif;color:#222;background:#fff;
+body{font:16px/1.7 $FONTS;color:#222;background:#fff;
 max-width:860px;margin:0 auto;padding:32px 24px}
 h1{font-size:26px;line-height:1.4;margin:0 0 4px}
 h2{font-size:18px;margin:28px 0 8px;padding-bottom:4px;border-bottom:1px solid #d5dbe1}
@@ -51,10 +54,12 @@ def md_text(text):
     return re.sub(r"^(\s*)(#{1,6}\s)", r"\1\\\2", text, flags=re.M)
 
 
-def page(title, body, footer="由會議錄音工具產生"):
-    return ('<!doctype html>\n<html lang="zh-Hant"><head><meta charset="utf-8">'
+def page(title, body, footer=None):
+    footer = tr("由{APP_NAME}產生", APP_NAME=APP_NAME) if footer is None else footer
+    css = CSS.replace("$FONTS", i18n.meta("html_fonts", "sans-serif"))
+    return (f'<!doctype html>\n<html lang="{i18n.LANG}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>{esc(title)}</title><style>{CSS}</style></head>\n<body>\n{body}\n<footer>{esc(footer)}</footer>\n</body></html>\n")
+            f"<title>{esc(title)}</title><style>{css}</style></head>\n<body>\n{body}\n<footer>{esc(footer)}</footer>\n</body></html>\n")
 
 
 def safe_name(text, fallback, limit=40):
@@ -120,6 +125,6 @@ def data_uri(png):
     return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
-def value(text, tbd="待確認"):
+def value(text, tbd=None):
     """HTML：沒填的欄位明確寫「待確認」，不留白也不猜。"""
-    return esc(text) if str(text or "").strip() else f'<span class="tbd">{tbd}</span>'
+    return esc(text) if str(text or "").strip() else f'<span class="tbd">{esc(tbd or tr("待確認"))}</span>'

@@ -11,6 +11,7 @@ recordings/
 models/
 config.json
 prompt.txt
+speed.json
 *.m4a
 *.mp4
 *.wav

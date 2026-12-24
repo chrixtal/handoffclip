@@ -11,6 +11,7 @@ from pathlib import Path
 
 import imageio_ffmpeg
 
+from i18n import tr
 import session
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -30,7 +31,7 @@ def _run(cmd, cwd=None):
                        stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     if r.returncode != 0:
         tail = r.stderr.decode("utf-8", "replace")[-600:]
-        raise RuntimeError(f"ffmpeg 處理失敗（原始片段已保留，可在會議清單按右鍵「復原錄製」重試）：\n{tail}")
+        raise RuntimeError(tr("ffmpeg 處理失敗（原始片段已保留，可在會議清單按右鍵「復原錄製」重試）：\n{tail}", tail=tail))
     return r.stderr
 
 
@@ -164,9 +165,9 @@ def _video(folder, clips, total, audio, dst):
 def _swap_in(tmp, dst, expected, keep_old=False):
     got = media_length(tmp)
     if got < expected - TOLERANCE:
-        raise RuntimeError(f"合成後的 {dst.name} 只有 {clock(got * 1000)}，預期 {clock(expected * 1000)}。原始片段已保留。")
+        raise RuntimeError(tr("合成後的 {dst} 只有 {time}，預期 {time2}。原始片段已保留。", dst=dst.name, time=clock(got * 1000), time2=clock(expected * 1000)))
     if keep_old and dst.exists():        # v1.5 以前的會議，成品和片段同時存在時分不出哪個完整，兩個都留
-        dst.replace(dst.with_name(f"{dst.stem}_復原前{dst.suffix}"))
+        dst.replace(dst.with_name(f"{dst.stem}{tr("_復原前")}{dst.suffix}"))
     tmp.replace(dst)
 
 
@@ -176,7 +177,7 @@ def build(folder, recovered=False):
     meta = session.load(folder)
     clips = _collect(folder, meta)
     if not clips:
-        raise RuntimeError("沒有錄到任何可用的內容。")
+        raise RuntimeError(tr("沒有錄到任何可用的內容。"))
     reach = max(c["start"] + c["len"] for c in clips)
     total = (meta["duration_ms"] or 0) / 1000 or reach
     audio = video = None
@@ -224,13 +225,13 @@ def _missing(clips, total, meta):
         end = max(c["start"] + c["len"] for c in clips if c["track"] == track)
         if total - end > TOLERANCE:
             out.append({"track": track, "start_ms": session.ms(end), "end_ms": session.ms(total),
-                        "reason": "中斷前來不及寫入"})
+                        "reason": tr("中斷前來不及寫入")})
     beat = meta.get("beat_ms") or 0
     at = session.ms(total)
     if beat - at > TOLERANCE * 1000:
         out.append({"track": "all", "start_ms": at, "end_ms": at, "wall_seconds": (beat - at) // 1000,
-                    "reason": "中斷前來不及寫入"})
-    out.append({"track": "all", "start_ms": at, "end_ms": at, "reason": "錄製異常中斷，之後的內容沒有錄到"})
+                    "reason": tr("中斷前來不及寫入")})
+    out.append({"track": "all", "start_ms": at, "end_ms": at, "reason": tr("錄製異常中斷，之後的內容沒有錄到")})
     return out
 
 
@@ -238,11 +239,11 @@ def recover(folder):
     """復原沒有正常結束的錄製，回傳 build() 的結果。"""
     folder = Path(folder)
     if not recoverable(folder):
-        raise RuntimeError("這場會議沒有可復原的片段，或檔案正被其他程式使用中。")
+        raise RuntimeError(tr("這場會議沒有可復原的片段，或檔案正被其他程式使用中。"))
     return build(folder, recovered=session.load(folder)["state"] != "processing")
 
 
-TRACK = {"system": "會議聲音", "mic": "麥克風", "screen": "畫面", "all": "全部來源"}
+TRACK = {"system": tr("會議聲音"), "mic": tr("麥克風"), "screen": tr("畫面"), "all": tr("全部來源")}
 
 
 def describe(meta):
@@ -250,12 +251,12 @@ def describe(meta):
     lines = []
     for p in meta["pauses"]:
         sec = p.get("seconds")
-        lines.append((p["at_ms"], f"{clock(p['at_ms'])}　手動暫停" + (f" {clock(sec * 1000)}" if sec else "，之後沒有再繼續")))
+        lines.append((p["at_ms"], tr("{time}　手動暫停", time=clock(p['at_ms'])) + (f" {clock(sec * 1000)}" if sec else tr("，之後沒有再繼續"))))
     for g in meta["gaps"]:
         span = clock(g["start_ms"])
         if g["end_ms"] and g["end_ms"] - g["start_ms"] >= 1000:
-            span += f" ～ {clock(g['end_ms'])}"
+            span += tr(" ～ {time}", time=clock(g['end_ms']))
         sec = g.get("wall_seconds") or 0
-        extra = f"（約 {sec // 60} 分鐘）" if sec >= 60 else f"（約 {sec} 秒）" if sec else ""
-        lines.append((g["start_ms"], f"{span}　{TRACK.get(g['track'], g['track'])}沒有錄到：{g['reason']}{extra}"))
+        extra = tr("（約 {sec} 分鐘）", sec=sec // 60) if sec >= 60 else tr("（約 {sec} 秒）", sec=sec) if sec else ""
+        lines.append((g["start_ms"], tr("{span}　{TRACK}沒有錄到：{reason}{extra}", span=span, TRACK=TRACK.get(g['track'], g['track']), reason=g['reason'], extra=extra)))
     return [t for _, t in sorted(lines, key=lambda x: x[0])]

@@ -13,7 +13,10 @@ from tkinter import filedialog, messagebox, ttk
 import numpy as np
 import pyaudiowpatch as pyaudio
 
+import i18n
+from i18n import mark, tr
 import marker_ui
+from dialogs import fit_window
 import markers
 import session
 from recorder import FFMPEG, NO_WINDOW
@@ -21,14 +24,14 @@ from tooltip import tip
 
 MEDIA_EXT = {".m4a", ".mp3", ".wav", ".mp4", ".mkv", ".webm", ".aac", ".flac", ".ogg", ".mov", ".wma"}
 VIDEO_EXT = {".mp4", ".mkv", ".webm", ".mov"}
-BACKUP = "原始檔(未剪輯)"
+BACKUP = mark("原始檔(未剪輯)")
 ENV_RATE = 4000          # 分析音量用的取樣率
 ENV_STEP = 0.1           # 波形解析度：每 0.1 秒一個點
 ENV_HOP = int(ENV_RATE * ENV_STEP)
 ENV_CACHE = "_wave10.npy"
 MIN_SPAN = 2.0           # 最多放大到畫面寬度 = 2 秒
 DEVNULL = subprocess.DEVNULL
-FONT = "Microsoft JhengHei UI"
+FONT = i18n.FONT
 
 
 def fmt(sec):
@@ -58,7 +61,7 @@ def probe_duration(path):
                        stdin=DEVNULL, creationflags=NO_WINDOW)
     m = re.search(rb"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr)
     if not m:
-        raise RuntimeError(f"讀不到檔案長度：{Path(path).name}")
+        raise RuntimeError(tr("讀不到檔案長度：{path}", path=Path(path).name))
     return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
 
 
@@ -84,7 +87,7 @@ def _cut(src, dst, start, end, precise=False):
     r = subprocess.run(cmd + [str(dst)], capture_output=True, stdin=DEVNULL, creationflags=NO_WINDOW)
     if r.returncode != 0 or not Path(dst).exists():
         Path(dst).unlink(missing_ok=True)
-        raise RuntimeError(f"剪輯 {Path(src).name} 失敗：\n" + r.stderr.decode("utf-8", "replace")[-400:])
+        raise RuntimeError(tr("剪輯 {src} 失敗：\n", src=Path(src).name) + r.stderr.decode("utf-8", "replace")[-400:])
 
 
 def _shift_transcript(src, dst, start, end):
@@ -103,13 +106,13 @@ def export_clip(folder, start, end, dest, progress=None, precise=False):
     """把 start~end 另存到新資料夾 dest（原始檔完全不動）。"""
     folder, dest = Path(folder), Path(dest)
     if dest.exists() and any(dest.iterdir()):
-        raise RuntimeError(f"「{dest}」已存在而且不是空的，請換一個名稱。")
+        raise RuntimeError(tr("「{dest}」已存在而且不是空的，請換一個名稱。", dest=dest))
     dest.mkdir(parents=True, exist_ok=True)
     files = media_files(folder)
     try:
         for i, f in enumerate(files):
             if progress:
-                progress(i / len(files), f"另存 {f.name} 中…")
+                progress(i / len(files), tr("另存 {f} 中…", f=f.name))
             _cut(f, dest / f.name, start, end, precise)
         if (folder / "transcript.txt").exists():
             _shift_transcript(folder / "transcript.txt", dest / "transcript.txt", start, end)
@@ -128,13 +131,13 @@ def export_clip(folder, start, end, dest, progress=None, precise=False):
 def trim_folder(folder, start, end, progress=None, backup=True, precise=False):
     """直接修改原始檔：只保留 start~end。backup=True 時原始檔移到備份子資料夾。"""
     folder = Path(folder)
-    bdir = folder / BACKUP
+    bdir = i18n.folder(folder, BACKUP)
     if backup:
         bdir.mkdir(exist_ok=True)
     files = media_files(folder)
     for i, f in enumerate(files):
         if progress:
-            progress(i / len(files), f"剪輯 {f.name} 中…")
+            progress(i / len(files), tr("剪輯 {f} 中…", f=f.name))
         tmp = folder / ("_trim_" + f.name)
         _cut(f, tmp, start, end, precise)
         if backup and not (bdir / f.name).exists():
@@ -230,57 +233,57 @@ class Player:
 class SaveDialog(tk.Toplevel):
     def __init__(self, master, folder, start, end, has_video=True):
         super().__init__(master)
-        self.title("儲存剪輯")
+        self.title(tr("儲存剪輯"))
         self.transient(master)
         self.resizable(False, False)
         self.result = None
         f = ttk.Frame(self, padding=16)
         f.pack(fill="both")
-        ttk.Label(f, text=f"選取範圍：{fmt_p(start)} ～ {fmt_p(end)}（共 {fmt_p(end - start)}）",
+        ttk.Label(f, text=tr("選取範圍：{fmt_p} ～ {fmt_p2}（共 {fmt_p3}）", fmt_p=fmt_p(start), fmt_p2=fmt_p(end), fmt_p3=fmt_p(end - start)),
                   font=(FONT, 11, "bold")).pack(anchor="w", pady=(0, 10))
 
         self.mode = tk.StringVar(value="copy")
-        tip(ttk.Radiobutton(f, text="另存成新的片段（原始檔完全不動）", value="copy",
-                            variable=self.mode, command=self._sync), "把選取範圍剪出來，存成一個新的會議資料夾。\n原本的錄音、錄影、逐字稿都不會被修改。").pack(anchor="w")
+        tip(ttk.Radiobutton(f, text=tr("另存成新的片段（原始檔完全不動）"), value="copy",
+                            variable=self.mode, command=self._sync), tr("把選取範圍剪出來，存成一個新的會議資料夾。\n原本的錄音、錄影、逐字稿都不會被修改。")).pack(anchor="w")
         box = ttk.Frame(f); box.pack(fill="x", padx=(24, 0), pady=(4, 10))
-        ttk.Label(box, text="位置").grid(row=0, column=0, sticky="w")
+        ttk.Label(box, text=tr("位置")).grid(row=0, column=0, sticky="w")
         self.loc = tk.StringVar(value=str(Path(folder).parent))
         self.loc_entry = ttk.Entry(box, textvariable=self.loc, width=48)
         self.loc_entry.grid(row=0, column=1, padx=4, pady=2)
-        self.browse = ttk.Button(box, text="瀏覽…", command=self._browse)
+        self.browse = ttk.Button(box, text=tr("瀏覽…"), command=self._browse)
         self.browse.grid(row=0, column=2)
-        tip(self.loc_entry, "新片段要存到哪個資料夾。預設是會議清單的資料夾，存完會直接出現在清單裡。")
-        ttk.Label(box, text="名稱").grid(row=1, column=0, sticky="w")
+        tip(self.loc_entry, tr("新片段要存到哪個資料夾。預設是會議清單的資料夾，存完會直接出現在清單裡。"))
+        ttk.Label(box, text=tr("名稱")).grid(row=1, column=0, sticky="w")
         tag = f"{fmt(start).replace(':', '')}-{fmt(end).replace(':', '')}"
-        self.name = tk.StringVar(value=f"{Path(folder).name}_片段{tag}")
+        self.name = tk.StringVar(value=tr("{folder}_片段{tag}", folder=Path(folder).name, tag=tag))
         self.name_entry = ttk.Entry(box, textvariable=self.name, width=48)
         self.name_entry.grid(row=1, column=1, padx=4, pady=2)
-        tip(self.name_entry, "新片段的資料夾名稱。")
+        tip(self.name_entry, tr("新片段的資料夾名稱。"))
 
-        tip(ttk.Radiobutton(f, text="直接修改原始檔（只保留選取範圍，其餘剪掉）", value="inplace",
+        tip(ttk.Radiobutton(f, text=tr("直接修改原始檔（只保留選取範圍，其餘剪掉）"), value="inplace",
                             variable=self.mode, command=self._sync),
-            "原本的錄音、錄影會被剪短，逐字稿時間會一起平移。").pack(anchor="w")
+            tr("原本的錄音、錄影會被剪短，逐字稿時間會一起平移。")).pack(anchor="w")
         self.backup = tk.BooleanVar(value=True)
-        self.backup_chk = ttk.Checkbutton(f, text=f"保留原始檔備份（移到「{BACKUP}」資料夾）",
+        self.backup_chk = ttk.Checkbutton(f, text=tr("保留原始檔備份（移到「{BACKUP}」資料夾）", BACKUP=tr(BACKUP)),
                                           variable=self.backup, command=self._sync)
         self.backup_chk.pack(anchor="w", padx=(24, 0), pady=(4, 0))
-        tip(self.backup_chk, "取消勾選會直接覆蓋原始檔，剪掉的部分無法復原，但比較省空間。")
+        tip(self.backup_chk, tr("取消勾選會直接覆蓋原始檔，剪掉的部分無法復原，但比較省空間。"))
         self.warn = ttk.Label(f, text="", foreground="#c62828")
         self.warn.pack(anchor="w", padx=(24, 0))
 
         ttk.Separator(f).pack(fill="x", pady=8)
         self.precise = tk.BooleanVar(value=end - start <= 20 * 60)
-        self.precise_chk = tip(ttk.Checkbutton(f, text="影片精準剪輯（重新編碼，較慢）", variable=self.precise),
-                               "不勾：直接複製，幾秒就完成，但影片只能從「關鍵影格」切，開頭可能多出幾秒～30 秒畫面。\n"
+        self.precise_chk = tip(ttk.Checkbutton(f, text=tr("影片精準剪輯（重新編碼，較慢）"), variable=self.precise),
+                               tr("不勾：直接複製，幾秒就完成，但影片只能從「關鍵影格」切，開頭可能多出幾秒～30 秒畫面。\n"
                                "勾選：影片重新編碼，起訖精準到每一格畫面；片段越長越久（約為片段長度的 1/5～1/2）。\n"
-                               "錄音檔一律精準，不受影響。")
+                               "錄音檔一律精準，不受影響。"))
         self.precise_chk.pack(anchor="w")
         if not has_video:
             self.precise_chk.state(["disabled"])
 
         row = ttk.Frame(f); row.pack(fill="x", pady=(14, 0))
-        ttk.Button(row, text="確定", command=self._ok).pack(side="right")
-        ttk.Button(row, text="取消", command=self.destroy).pack(side="right", padx=6)
+        ttk.Button(row, text=tr("確定"), command=self._ok).pack(side="right")
+        ttk.Button(row, text=tr("取消"), command=self.destroy).pack(side="right", padx=6)
         self._sync()
         self.grab_set()
         self.bind("<Escape>", lambda e: self.destroy())
@@ -290,10 +293,10 @@ class SaveDialog(tk.Toplevel):
         for w in (self.loc_entry, self.name_entry, self.browse):
             w.state(["!disabled"] if copy else ["disabled"])
         self.backup_chk.state(["disabled"] if copy else ["!disabled"])
-        self.warn.config(text="" if copy or self.backup.get() else "注意：剪掉的部分會永久刪除，無法復原。")
+        self.warn.config(text="" if copy or self.backup.get() else tr("注意：剪掉的部分會永久刪除，無法復原。"))
 
     def _browse(self):
-        d = filedialog.askdirectory(parent=self, initialdir=self.loc.get(), title="選擇另存位置")
+        d = filedialog.askdirectory(parent=self, initialdir=self.loc.get(), title=tr("選擇另存位置"))
         if d:
             self.loc.set(d)
 
@@ -301,7 +304,7 @@ class SaveDialog(tk.Toplevel):
         if self.mode.get() == "copy":
             name = re.sub(r'[\\/:*?"<>|]+', "_", self.name.get().strip())
             if not name or not self.loc.get().strip():
-                messagebox.showinfo("儲存剪輯", "請填寫位置和名稱。", parent=self)
+                messagebox.showinfo(tr("儲存剪輯"), tr("請填寫位置和名稱。"), parent=self)
                 return
             self.result = ("copy", Path(self.loc.get().strip()) / name, self.precise.get())
         else:
@@ -316,10 +319,8 @@ class Editor(tk.Toplevel):
         self.folder = Path(folder)
         self.on_saved = on_saved
         self.locked = locked or (lambda: False)      # 這場會議正在轉逐字稿等處理時，不可剪掉原始檔
-        self.title(f"檢視 / 剪輯 — {self.folder.name}")
+        self.title(tr("檢視 / 剪輯 — {folder}", folder=self.folder.name))
         s = self.winfo_fpixels("1i") / 96.0
-        self.geometry(f"{int(980 * s)}x{int(700 * s)}")
-        self.minsize(int(760 * s), int(480 * s))
 
         self.q = queue.Queue()
         self.player = Player()
@@ -351,26 +352,26 @@ class Editor(tk.Toplevel):
 
         # 縮放列
         row = ttk.Frame(foot); row.pack(fill="x", padx=10, pady=(4, 0))
-        ttk.Label(row, text="顯示範圍").pack(side="left")
-        tip(ttk.Button(row, text="全段", width=5, command=self.view_all), "顯示整場錄音。").pack(side="left", padx=(6, 1))
-        tip(ttk.Button(row, text="選取範圍", width=8, command=self.view_selection),
-            "放大到起點～終點這一段（前後各留一點空間）。").pack(side="left", padx=1)
-        for label, span in (("1小時", 3600), ("10分", 600), ("1分", 60), ("10秒", 10)):
-            tip(ttk.Button(row, text=label, width=5, command=lambda sp=span: self.view_span(sp)),
-                f"以目前位置（橘線）為中心，畫面寬度顯示 {label}。").pack(side="left", padx=1)
-        tip(ttk.Button(row, text="＋", width=3, command=lambda: self.zoom(0.5)),
-            "放大（也可以在波形上滾動滑鼠滾輪）。").pack(side="left", padx=(8, 1))
-        tip(ttk.Button(row, text="－", width=3, command=lambda: self.zoom(2)), "縮小。").pack(side="left", padx=1)
+        ttk.Label(row, text=tr("顯示範圍")).pack(side="left")
+        tip(ttk.Button(row, text=tr("全段"), width=i18n.cells(5, tr("全段")), command=self.view_all), tr("顯示整場錄音。")).pack(side="left", padx=(6, 1))
+        tip(ttk.Button(row, text=tr("選取範圍"), width=i18n.cells(8, tr("選取範圍")), command=self.view_selection),
+            tr("放大到起點～終點這一段（前後各留一點空間）。")).pack(side="left", padx=1)
+        for label, span in ((tr("1小時"), 3600), (tr("10分"), 600), (tr("1分"), 60), (tr("10秒"), 10)):
+            tip(ttk.Button(row, text=label, width=i18n.cells(5, label), command=lambda sp=span: self.view_span(sp)),
+                tr("以目前位置（橘線）為中心，畫面寬度顯示 {label}。", label=label)).pack(side="left", padx=1)
+        tip(ttk.Button(row, text=tr("＋"), width=3, command=lambda: self.zoom(0.5)),
+            tr("放大（也可以在波形上滾動滑鼠滾輪）。")).pack(side="left", padx=(8, 1))
+        tip(ttk.Button(row, text=tr("－"), width=3, command=lambda: self.zoom(2)), tr("縮小。")).pack(side="left", padx=1)
         self.view_var = tk.StringVar()
         ttk.Label(row, textvariable=self.view_var, foreground="#555").pack(side="right")
 
         self.canvas = tk.Canvas(foot, height=int(160 * s), bg="white", highlightthickness=1,
                                 highlightbackground="#bbb", cursor="hand2")
         self.canvas.pack(fill="x", padx=10, pady=(4, 0))
-        tip(self.canvas, "點一下跳到該處；拖曳綠線 = 起點、紅線 = 終點。\n"
+        tip(self.canvas, tr("點一下跳到該處；拖曳綠線 = 起點、紅線 = 終點。\n"
                          "滾輪：放大 / 縮小（以滑鼠位置為中心）　Shift＋滾輪：左右移動\n"
                          "鍵盤：← → 移動 1 秒，Shift＋← → 移動 0.1 秒，空白鍵 播放 / 停止，[ ] 設定起點 / 終點，M 加標記\n"
-                         "紫旗 = 標記，紅底 = 沒錄到，灰色虛線 = 暫停")
+                         "紫旗 = 標記，紅底 = 沒錄到，灰色虛線 = 暫停"))
         self.canvas.bind("<Configure>", lambda e: self._schedule_redraw())
         self.canvas.bind("<Button-1>", self._press)
         self.canvas.bind("<B1-Motion>", self._motion)
@@ -381,31 +382,31 @@ class Editor(tk.Toplevel):
         self.scroll.pack(fill="x", padx=10)
 
         row = ttk.Frame(foot); row.pack(fill="x", padx=10, pady=(6, 2))
-        self.play_btn = tip(ttk.Button(row, text="▶ 播放", width=9, command=self.toggle_play),
-                            "從目前位置（橘線）開始播放 / 停止。快捷鍵：空白鍵")
+        self.play_btn = tip(ttk.Button(row, text=tr("▶ 播放"), width=i18n.cells(9, tr("▶ 播放"), tr("■ 停止")), command=self.toggle_play),
+                            tr("從目前位置（橘線）開始播放 / 停止。快捷鍵：空白鍵"))
         self.play_btn.pack(side="left")
-        for label, delta in (("−5分", -300), ("−30秒", -30), ("−1秒", -1), ("−0.1", -0.1),
-                             ("+0.1", 0.1), ("+1秒", 1), ("+30秒", 30), ("+5分", 300)):
+        for label, delta in ((tr("−5分"), -300), (tr("−30秒"), -30), (tr("−1秒"), -1), ("−0.1", -0.1),
+                             ("+0.1", 0.1), (tr("+1秒"), 1), (tr("+30秒"), 30), (tr("+5分"), 300)):
             tip(ttk.Button(row, text=label, width=6, command=lambda d=delta: self.seek(self.cursor + d)),
-                f"目前位置往{'前' if delta < 0 else '後'}移 {abs(delta):g} 秒。").pack(side="left", padx=1)
+                tr("目前位置往{x}移 {abs:g} 秒。", x=tr('前') if delta < 0 else tr('後'), abs=abs(delta))).pack(side="left", padx=1)
         self.pos_var = tk.StringVar(value="00:00:00.0")
-        ttk.Label(row, text="  目前位置").pack(side="left")
+        ttk.Label(row, text=tr("  目前位置")).pack(side="left")
         ttk.Label(row, textvariable=self.pos_var, font=("Consolas", 14, "bold")).pack(side="left", padx=4)
 
         row = ttk.Frame(foot); row.pack(fill="x", padx=10, pady=4)
         self.start_var, self.end_var = tk.StringVar(), tk.StringVar()
-        ttk.Label(row, text="起點", foreground="#2e7d32").pack(side="left")
+        ttk.Label(row, text=tr("起點"), foreground="#2e7d32").pack(side="left")
         e1 = tip(ttk.Entry(row, textvariable=self.start_var, width=11, font=("Consolas", 11)),
-                 "可直接輸入時間，例如 1:23:45.5 或 83:20，按 Enter 套用。")
+                 tr("可直接輸入時間，例如 1:23:45.5 或 83:20，按 Enter 套用。"))
         e1.pack(side="left", padx=3)
-        tip(ttk.Button(row, text="設為目前位置", command=lambda: self.set_range(start=self.cursor)),
-            "把起點設在橘線的位置。快捷鍵：[").pack(side="left")
-        ttk.Label(row, text="    終點", foreground="#c62828").pack(side="left")
+        tip(ttk.Button(row, text=tr("設為目前位置"), command=lambda: self.set_range(start=self.cursor)),
+            tr("把起點設在橘線的位置。快捷鍵：[")).pack(side="left")
+        ttk.Label(row, text=tr("    終點"), foreground="#c62828").pack(side="left")
         e2 = tip(ttk.Entry(row, textvariable=self.end_var, width=11, font=("Consolas", 11)),
-                 "可直接輸入時間，例如 1:23:45.5 或 83:20，按 Enter 套用。")
+                 tr("可直接輸入時間，例如 1:23:45.5 或 83:20，按 Enter 套用。"))
         e2.pack(side="left", padx=3)
-        tip(ttk.Button(row, text="設為目前位置", command=lambda: self.set_range(end=self.cursor)),
-            "把終點設在橘線的位置。快捷鍵：]").pack(side="left")
+        tip(ttk.Button(row, text=tr("設為目前位置"), command=lambda: self.set_range(end=self.cursor)),
+            tr("把終點設在橘線的位置。快捷鍵：]")).pack(side="left")
         for e in (e1, e2):
             e.bind("<Return>", self._entries_changed)
             e.bind("<FocusOut>", self._entries_changed)
@@ -413,12 +414,12 @@ class Editor(tk.Toplevel):
         ttk.Label(row, textvariable=self.len_var).pack(side="left", padx=12)
 
         row = ttk.Frame(foot); row.pack(fill="x", padx=10, pady=(2, 4))
-        self.save_btn = tip(ttk.Button(row, text="✂ 儲存剪輯…", command=self.save),
-                            "選擇要「另存成新的片段」或「直接修改原始檔」。")
+        self.save_btn = tip(ttk.Button(row, text=tr("✂ 儲存剪輯…"), command=self.save),
+                            tr("選擇要「另存成新的片段」或「直接修改原始檔」。"))
         self.save_btn.pack(side="left")
-        tip(ttk.Button(row, text="試聽選取範圍", command=self.play_selection),
-            "從起點開始播放，方便確認剪輯點。").pack(side="left", padx=6)
-        ttk.Button(row, text="關閉", command=self.close).pack(side="right")
+        tip(ttk.Button(row, text=tr("試聽選取範圍"), command=self.play_selection),
+            tr("從起點開始播放，方便確認剪輯點。")).pack(side="left", padx=6)
+        ttk.Button(row, text=tr("關閉"), command=self.close).pack(side="right")
         self.status_var = tk.StringVar()
         ttk.Label(foot, textvariable=self.status_var, foreground="#555", anchor="w",
                   wraplength=int(940 * s)).pack(fill="x", padx=10, pady=(0, 8))
@@ -429,6 +430,10 @@ class Editor(tk.Toplevel):
                         ("<bracketright>", lambda e: self._key_set(e, "end")), ("m", self._key_mark), ("M", self._key_mark)):
             self.bind(seq, fn)
 
+        # 先放進最長的樣子再量寬度，載入後就會換成實際內容
+        self.view_var.set(tr("畫面寬度 {fmt_p}　（{fmt} ～ {fmt2}）", fmt_p="00:00:00.0", fmt="00:00:00.0", fmt2="00:00:00.0"))
+        self.len_var.set(tr("選取長度 {fmt_p}（全長 {fmt}）", fmt_p="00:00:00.0", fmt="00:00:00.0"))
+        fit_window(self, 980, 700, 760, 480)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.load()
         self.after(100, self.tick)
@@ -437,7 +442,7 @@ class Editor(tk.Toplevel):
     def load(self):
         files = media_files(self.folder)
         if not files:
-            messagebox.showinfo("檢視 / 剪輯", "這個資料夾裡沒有錄音或錄影檔。", parent=self)
+            messagebox.showinfo(tr("檢視 / 剪輯"), tr("這個資料夾裡沒有錄音或錄影檔。"), parent=self)
             self.close()
             return
         self.audio = next((f for f in files if f.name == "audio.m4a"), files[0])
@@ -445,7 +450,7 @@ class Editor(tk.Toplevel):
         try:
             self.duration = probe_duration(self.audio)
         except Exception as e:
-            messagebox.showerror("檢視 / 剪輯", str(e), parent=self)
+            messagebox.showerror(tr("檢視 / 剪輯"), str(e), parent=self)
             self.close()
             return
         self.meta = session.load(self.folder)
@@ -455,10 +460,10 @@ class Editor(tk.Toplevel):
         self.env = None
         self.env_frac = 0.0
         self._sync_labels()
-        self.status_var.set("在波形上點一下可跳到該處；拖曳綠線（起點）或紅線（終點）選擇範圍。"
-                            "要精準選點時，用滑鼠滾輪或上方的「10分 / 1分 / 10秒」放大。")
+        self.status_var.set(tr("在波形上點一下可跳到該處；拖曳綠線（起點）或紅線（終點）選擇範圍。"
+                            "要精準選點時，用滑鼠滾輪或上方的「10分 / 1分 / 10秒」放大。"))
         if not self.video:
-            self.preview.config(image="", text="（這場只有錄音，沒有畫面）", foreground="#888")
+            self.preview.config(image="", text=tr("（這場只有錄音，沒有畫面）"), foreground="#888")
         self.request_frame(0)
         threading.Thread(target=self._load_env, daemon=True).start()
 
@@ -517,7 +522,7 @@ class Editor(tk.Toplevel):
         v0 = min(max(v0, 0.0), self.duration - span)
         self.v0, self.v1 = v0, v0 + span
         self.scroll.set(self.v0 / self.duration, self.v1 / self.duration)
-        self.view_var.set(f"畫面寬度 {fmt_p(span) if span < 60 else fmt(span)}　（{fmt(self.v0)} ～ {fmt(self.v1)}）")
+        self.view_var.set(tr("畫面寬度 {fmt_p}　（{fmt} ～ {fmt2}）", fmt_p=fmt_p(span) if span < 60 else fmt(span), fmt=fmt(self.v0), fmt2=fmt(self.v1)))
         self._schedule_redraw(10)
 
     def view_all(self):
@@ -569,7 +574,7 @@ class Editor(tk.Toplevel):
         c.delete("all")
         w, h = c.winfo_width(), c.winfo_height()
         if self.env is None:
-            c.create_text(w / 2, h / 2, text=f"分析整場錄音的音量中… {self.env_frac * 100:.0f}%",
+            c.create_text(w / 2, h / 2, text=tr("分析整場錄音的音量中… {env_frac:.0f}%", env_frac=self.env_frac * 100),
                           font=(FONT, 11), fill="#555")
             return
         n = len(self.env)
@@ -607,12 +612,12 @@ class Editor(tk.Toplevel):
             x0, x1 = self.t2x(g["start_ms"] / 1000), self.t2x((g["end_ms"] or g["start_ms"]) / 1000)
             if x1 >= 0 and x0 <= w:
                 c.create_rectangle(x0, 0, max(x1, x0 + 2), h - 16, fill="#ef9a9a", outline="", stipple="gray50")
-                c.create_text(max(x0, 0) + 4, h - 30, text="沒錄到", anchor="w", fill="#b71c1c", font=(FONT, 8))
+                c.create_text(max(x0, 0) + 4, h - 30, text=tr("沒錄到"), anchor="w", fill="#b71c1c", font=(FONT, 8))
         for p in self.meta["pauses"]:
             x = self.t2x(p["at_ms"] / 1000)
             if 0 <= x <= w:
                 c.create_line(x, 0, x, h - 16, fill="#757575", dash=(4, 3))
-                c.create_text(x + 4, h - 30, text="暫停", anchor="w", fill="#616161", font=(FONT, 8))
+                c.create_text(x + 4, h - 30, text=tr("暫停"), anchor="w", fill="#616161", font=(FONT, 8))
         for m in self.meta["markers"]:
             x = self.t2x(m["at_ms"] / 1000)
             if 0 <= x <= w:
@@ -629,7 +634,7 @@ class Editor(tk.Toplevel):
         self.set_range(end=end)
         self.set_range(start=start)
         self.view_selection()
-        self.status_var.set(f"已選取 {fmt_p(start)} ～ {fmt_p(end)}" + (f"。{note}" if note else "") + "。可以試聽，或按「儲存剪輯」另存。")
+        self.status_var.set(tr("已選取 {fmt_p} ～ {fmt_p2}", fmt_p=fmt_p(start), fmt_p2=fmt_p(end)) + (tr("。{note}", note=note) if note else "") + tr("。可以試聽，或按「儲存剪輯」另存。"))
 
     def draw_overlay(self):
         c = self.canvas
@@ -644,10 +649,10 @@ class Editor(tk.Toplevel):
             c.create_rectangle(max(xe, 0), 0, w, h, fill="#000", stipple="gray50", outline="", tags="ov")
         if 0 <= xs <= w:
             c.create_line(xs, 0, xs, h, fill="#2e7d32", width=3, tags="ov")
-            c.create_text(xs + 4, 2, text="起點", anchor="nw", fill="#2e7d32", tags="ov", font=(FONT, 9, "bold"))
+            c.create_text(xs + 4, 2, text=tr("起點"), anchor="nw", fill="#2e7d32", tags="ov", font=(FONT, 9, "bold"))
         if 0 <= xe <= w:
             c.create_line(xe, 0, xe, h, fill="#c62828", width=3, tags="ov")
-            c.create_text(xe - 4, 2, text="終點", anchor="ne", fill="#c62828", tags="ov", font=(FONT, 9, "bold"))
+            c.create_text(xe - 4, 2, text=tr("終點"), anchor="ne", fill="#c62828", tags="ov", font=(FONT, 9, "bold"))
         if 0 <= xc <= w:
             c.create_line(xc, 0, xc, h, fill="#ff9800", width=2, tags="ov")
 
@@ -655,7 +660,7 @@ class Editor(tk.Toplevel):
         self.start_var.set(fmt_p(self.start))
         self.end_var.set(fmt_p(self.end))
         self.pos_var.set(fmt_p(self.cursor))
-        self.len_var.set(f"選取長度 {fmt_p(self.end - self.start)}（全長 {fmt(self.duration)}）")
+        self.len_var.set(tr("選取長度 {fmt_p}（全長 {fmt}）", fmt_p=fmt_p(self.end - self.start), fmt=fmt(self.duration)))
 
     # ---------- 操作 ----------
     def _press(self, e):
@@ -774,7 +779,7 @@ class Editor(tk.Toplevel):
         if self.busy or self.env is None:
             return
         if self.start <= 0.05 and self.end >= self.duration - 0.05:
-            messagebox.showinfo("檢視 / 剪輯", "目前選的是整場錄音。\n請先拖曳綠線（起點）或紅線（終點），或用「設為目前位置」。", parent=self)
+            messagebox.showinfo(tr("檢視 / 剪輯"), tr("目前選的是整場錄音。\n請先拖曳綠線（起點）或紅線（終點），或用「設為目前位置」。"), parent=self)
             return
         dlg = SaveDialog(self, self.folder, self.start, self.end, has_video=self.video is not None)
         self.wait_window(dlg)
@@ -788,9 +793,9 @@ class Editor(tk.Toplevel):
         if mode == "inplace" and self.locked():
             self.busy = False
             self.save_btn.state(["!disabled"])
-            messagebox.showinfo("檢視 / 剪輯", "這場會議正在轉逐字稿或處理中，完成後才能直接修改原始檔。\n可以先用「另存成新的片段」。", parent=self)
+            messagebox.showinfo(tr("檢視 / 剪輯"), tr("這場會議正在轉逐字稿或處理中，完成後才能直接修改原始檔。\n可以先用「另存成新的片段」。"), parent=self)
             return
-        report = lambda f, m: self.q.put(("status", m + ("（影片精準剪輯中，請稍候）" if precise and self.video else "")))
+        report = lambda f, m: self.q.put(("status", m + (tr("（影片精準剪輯中，請稍候）") if precise and self.video else "")))
 
         def run():
             try:
@@ -826,21 +831,21 @@ class Editor(tk.Toplevel):
                 elif msg[0] == "saved_copy":
                     self.busy = False
                     self.save_btn.state(["!disabled"])
-                    self.status_var.set(f"已另存新片段：{msg[1]}（原始檔未變動）")
+                    self.status_var.set(tr("已另存新片段：{msg}（原始檔未變動）", msg=msg[1]))
                     if self.on_saved:
                         self.on_saved(msg[1])
                 elif msg[0] == "saved_inplace":
                     self.busy = False
                     self.save_btn.state(["!disabled"])
                     self.load()
-                    self.status_var.set(f"剪輯完成。原始檔已移到「{BACKUP}」資料夾。" if msg[1]
-                                        else "剪輯完成（未保留原始檔）。")
+                    self.status_var.set(tr("剪輯完成。原始檔已移到「{BACKUP}」資料夾。", BACKUP=tr(BACKUP)) if msg[1]
+                                        else tr("剪輯完成（未保留原始檔）。"))
                     if self.on_saved:
                         self.on_saved(self.folder)
                 elif msg[0] == "error":
                     self.busy = False
                     self.save_btn.state(["!disabled"])
-                    messagebox.showerror("檢視 / 剪輯", msg[1], parent=self)
+                    messagebox.showerror(tr("檢視 / 剪輯"), msg[1], parent=self)
         except queue.Empty:
             pass
         if self.player.playing:
@@ -852,12 +857,12 @@ class Editor(tk.Toplevel):
             self.draw_overlay()
             if abs(self.cursor - self._last_frame_t) >= 2:
                 self.request_frame(self.cursor)
-        self.play_btn.config(text="■ 停止" if self.player.playing else "▶ 播放")
+        self.play_btn.config(text=tr("■ 停止") if self.player.playing else tr("▶ 播放"))
         self.after(100, self.tick)
 
     def close(self):
         if self.busy:
-            messagebox.showinfo("檢視 / 剪輯", "正在儲存剪輯，請稍候。", parent=self)
+            messagebox.showinfo(tr("檢視 / 剪輯"), tr("正在儲存剪輯，請稍候。"), parent=self)
             return
         self.closed = True
         self.player.close()

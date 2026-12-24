@@ -16,7 +16,7 @@ TESTS = Path(__file__).resolve().parent.parent / "tests"
 def run(f):
     t = time.monotonic()
     r = subprocess.run([sys.executable, "-B", "-m", "unittest", f.stem], cwd=TESTS, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                       encoding="utf-8", errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8", "MEETING_RECORDER_LANG": os.environ.get("MEETING_RECORDER_LANG", "zh-Hant")})
     return f.stem, r.returncode, r.stderr + r.stdout, time.monotonic() - t
 
 

@@ -1,0 +1,10 @@
+{
+ "name": "繁體中文",
+ "order": 0,
+ "windows": ["zh-TW", "zh-HK", "zh-MO", "zh-Hant"],
+ "font": "Microsoft JhengHei UI",
+ "html_fonts": "\"Microsoft JhengHei UI\",\"Microsoft JhengHei\",\"PingFang TC\",\"Noto Sans TC\",sans-serif",
+ "wrap": "char",
+ "speech": {"name": "繁體中文", "language": "zh", "prompt": "以下是繁體中文的會議逐字稿。", "convert": "s2tw"},
+ "strings": {}
+}

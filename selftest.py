@@ -1,4 +1,4 @@
-"""打包後的自我檢查（MeetingRecorder.exe --selftest <輸出檔>）。
+"""打包後的自我檢查（HandoffClip.exe --selftest <輸出檔>）。
 
 安裝版與隨身版都用這一份檢查。所有資料寫在暫存資料夾，不讀寫使用者的設定與錄音，結束後刪除。
 """
@@ -20,9 +20,11 @@ import hotkey
 import issue
 import keyframes
 import markers
+import model_ui
 import notes
 import recorder
 import session
+import speech_models
 import transcribe
 
 
@@ -193,7 +195,7 @@ def _names(app, d, say):
     gate.set()
     errors = []
 
-    def fake_transcribe(self, folder):
+    def fake_transcribe(self, folder, model=None):
         gate.wait(20)
         (folder / "transcript.txt").write_text(f"[00:00:00] {folder.name}\n", encoding="utf-8")
 
@@ -302,6 +304,24 @@ def _names(app, d, say):
         lengths = [editor.probe_duration(m / "audio.m4a") for m in (m1, m2, out / new)]
         check("N07 改名、全空白、同分鐘連錄", is_default(m1) and is_default(m2) and m1 != m2 and min(lengths) > 0.3,
               f"{m1.name} / {m2.name} / {lengths}")
+
+        folder = d / "faster-whisper-自訂"
+        folder.mkdir()
+        for n in ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt"):
+            (folder / n).write_bytes(b"x")
+        name, src = speech_models.check(str(folder))
+        speech_models.CUSTOM[name] = src
+        a.models_changed()
+        dialog = model_ui.ModelPicker(a.root, name, f2.name, 3600)         # 視窗不顯示，只檢查內容
+        rows = {i: dialog.table.item(i, "values") for i in dialog.table.get_children()}
+        chosen = dialog.picked()
+        dialog.destroy()
+        check("語音模型清單與自訂模型", list(rows) == [*speech_models.BUILTIN, name] and chosen == name
+              and json.loads(cfg_path.read_text(encoding="utf-8"))["custom_models"] == {name: src}
+              and all(r[1] and r[2] and r[3] for r in rows.values()), rows)
+        speech_models.CUSTOM.clear()
+        for i, r in rows.items():
+            say(f"  模型 {i}：{r[1]}　{r[2]}　{r[3]}")
         a.on_close()
         for p in sorted(out.iterdir()):
             say(f"  檔名 {p.name}")
