@@ -12,6 +12,8 @@ requirements.txt
 build.ps1
 啟動會議錄音.bat
 about.py
+cloud_ui.py
+cloud_ai.py
 app.py
 dialogs.py
 edition.py

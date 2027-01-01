@@ -23,6 +23,8 @@ os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
 from i18n import tr
 import about
+import cloud_ai
+import cloud_ui
 import dialogs
 import editor
 import finalize
@@ -95,7 +97,8 @@ def load_config():
            "lang": i18n.LANG if i18n.LANG in SPEECH else "auto",
            "ui_lang": i18n.SOURCE if CONFIG_PATH.exists() else "auto",     # 升級上來的維持繁體中文，全新安裝跟著 Windows
            "mic_name": "", "auto_meeting": True, "send_frames": True,
-           "local_only": False, "custom_models": {}, "mark_before": markers.BEFORE, "mark_after": markers.AFTER, "mark_key": hotkey.DEFAULT}
+           "local_only": False, "cloud_enabled": False, "cloud_base_url": cloud_ai.DEFAULT_BASE_URL,
+           "cloud_model": cloud_ai.DEFAULT_MODEL, "cloud_api_key": "", "custom_models": {}, "mark_before": markers.BEFORE, "mark_after": markers.AFTER, "mark_key": hotkey.DEFAULT}
     if PORTABLE:   # 到客戶端錄螢幕操作：預設錄螢幕、不自動偵測會議
         cfg.update(screen=True, auto_meeting=False)
     try:
@@ -164,6 +167,8 @@ class App:
         menubar = tk.Menu(root)
         setm = tk.Menu(menubar, tearoff=0)
         setm.add_command(label=tr("標記設定（前後秒數、快速鍵）…"), command=self.mark_settings)
+        setm.add_command(label=tr("雲端輔助設定…"), command=self.cloud_settings)
+        setm.add_command(label=tr("發言翻譯（文字版）…"), command=self.speech_translate)
         langm = tk.Menu(setm, tearoff=0)
         self.ui_lang = tk.StringVar(value=self.cfg["ui_lang"])
         for code, name in [("auto", tr("跟隨 Windows"))] + i18n.available():
@@ -324,6 +329,9 @@ class App:
                "最多 {DEFAULT_MAX_SHEETS} 張圖。送到 AI 時一起附上，可辨識發言者、簡報內容，又比直接上傳影片省很多 token。", DEFAULT_MAX_SHEETS=keyframes.DEFAULT_MAX_SHEETS)).pack(side="left")
         tip(ttk.Button(row, text=tr("會議紀錄"), command=self.open_notes),
             tr("把你標記過的地方整理成決議、待辦、問題，輸出 HTML 和 Markdown。\n在這台電腦上完成，不經過 AI，沒有網路也能用。")).pack(side="left", padx=4)
+        tip(ttk.Button(row, text=tr("英文文法建議"), command=self.grammar_advice),
+            tr("會後用選取會議的逐字稿英文句，經雲端 AI 給文法建議（雲端輔助需先在設定開啟，預設關閉）。\n"
+               "逐字稿尚未分我／對方，涵蓋全場英文句；辨識錯誤可能誤判，僅供參考。")).pack(side="left", padx=4)
         tip(ttk.Button(row, text=tr("開啟資料夾"), command=self.open_folder),
             tr("在檔案總管開啟選取的會議資料夾。")).pack(side="right")
         tip(ttk.Button(row, text=tr("重新命名"), command=self.rename_selected),
@@ -991,6 +999,41 @@ class App:
         else:
             msg += tr("後送出即可。")
         self.status(msg, 0)
+
+
+    # ---------- 雲端輔助（opt-in，預設關閉） ----------
+    def cloud_settings(self):
+        def save(updates):
+            self.cfg.update(updates)
+            self.save_config()
+            self.status(tr("雲端輔助已開啟（按下功能按鈕才會送出文字）") if updates["cloud_enabled"]
+                        else tr("雲端輔助已關閉，不會連網"))
+        cloud_ui.CloudSettings(self.root, self.cfg, save)
+
+    def speech_translate(self):
+        cloud_ui.SpeechTranslate(self.root, self.cfg, self.local_var.get())
+
+    def grammar_advice(self):
+        folder = self.selected()
+        if not folder or self._blocked():
+            return
+        if not (folder / "transcript.txt").exists():
+            messagebox.showinfo(APP_NAME, tr("這場會議還沒有逐字稿，請先轉逐字稿。"))
+            return
+        if not messagebox.askyesno(APP_NAME, tr(
+                "將把這場逐字稿的英文句送到你設定的雲端服務產生文法建議，費用由你的 API 帳戶負擔。\n"
+                "錄音檔不會上傳。確定要送出嗎？")):
+            return
+        cfg, local_only = dict(self.cfg), self.local_var.get()
+
+        def job():
+            text = (folder / "transcript.txt").read_text(encoding="utf-8")
+            advice = cloud_ai.grammar_advice(cfg, text, local_only)
+            out = folder / "grammar_advice.md"
+            out.write_text(advice, encoding="utf-8")
+            self.q.put(("call", lambda: os.startfile(out)))
+            self.q.put(("status", tr("英文文法建議完成：{folder}", folder=folder.name), 1.0))
+        self.run_bg(job, folder)
 
     # ---------- 重新命名 ----------
     def list_menu(self, event):
