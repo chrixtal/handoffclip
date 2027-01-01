@@ -32,6 +32,7 @@ model_ui.py
 monitor_ui.py
 notes.py
 notes_ui.py
+pacer.py
 places.py
 recorder.py
 selftest.py
@@ -41,6 +42,7 @@ tooltip.py
 transcribe.py
 version.py
 winpaths.py
+worker.py
 assets/icon.ico
 assets/icon.png
 locales/CHANGELOG.en.md
@@ -66,6 +68,7 @@ tests/test_installer.py
 tests/test_marker_ui.py
 tests/test_models.py
 tests/test_meeting_name.py
+tests/test_pacer.py
 tests/test_portable.py
 tests/test_recorder.py
 tests/test_recording_ui.py

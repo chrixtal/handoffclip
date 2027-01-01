@@ -21,6 +21,10 @@ for _name in ("stdout", "stderr"):
         setattr(sys, _name, open(os.devnull, "w"))
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--transcribe":
+    import worker                         # 轉逐字稿的背景行程：不開視窗，也不載入下面的介面
+    sys.exit(worker.main(sys.argv[2]))
+
 from i18n import tr
 import about
 import dialogs
@@ -33,6 +37,7 @@ import meetwatch
 import model_ui
 import monitor_ui
 import notes_ui
+import pacer
 import recorder
 import session
 import speech_models
@@ -40,6 +45,7 @@ import transcribe
 import extensions
 import i18n
 import winpaths
+import worker
 from places import APP_DIR, CONFIG_PATH, DATA_DIR, EXE_DIR, FROZEN, PORTABLE, RES_DIR
 from tooltip import tip
 from version import APP_NAME, VERSION
@@ -78,6 +84,10 @@ SILENCE_WAIT = 5 * 60   # 提示後多久沒回應才自動停止（手動錄製
 SILENCE_SNOOZE = 45 * 60  # 手動錄製按「繼續錄製」後，多久之內不再問（無聲示範常常很長）
 SYS_SOUND = 0.01        # 喇叭聲音峰值超過此值視為「有聲音」（約 -40 dB）
 MIC_SOUND = 0.03        # 麥克風峰值超過此值視為「有人說話」（避開一般環境底噪）
+# 轉逐字稿停下來等的原因（pacer.py）
+WAITING = {"line": tr("前面還有一場在轉逐字稿，這一場排隊等候中"),
+           "meeting": tr("會議進行中，先暫停轉逐字稿，會議結束後自動接著轉"),
+           "cpu": tr("電腦忙碌中，先暫停轉逐字稿，空下來就自動接著轉")}
 TITLE = f"{APP_NAME} v{VERSION}" + (tr("（隨身版）") if PORTABLE else "")
 ICON_PATH = RES_DIR / "assets" / "icon.ico"
 
@@ -95,7 +105,8 @@ def load_config():
            "lang": i18n.LANG if i18n.LANG in SPEECH else "auto",
            "ui_lang": i18n.SOURCE if CONFIG_PATH.exists() else "auto",     # 升級上來的維持繁體中文，全新安裝跟著 Windows
            "mic_name": "", "auto_meeting": True, "send_frames": True,
-           "local_only": False, "custom_models": {}, "mark_before": markers.BEFORE, "mark_after": markers.AFTER, "mark_key": hotkey.DEFAULT}
+           "local_only": False, "hold_meeting": True, "hold_busy": True, "custom_models": {},
+           "mark_before": markers.BEFORE, "mark_after": markers.AFTER, "mark_key": hotkey.DEFAULT}
     if PORTABLE:   # 到客戶端錄螢幕操作：預設錄螢幕、不自動偵測會議
         cfg.update(screen=True, auto_meeting=False)
     try:
@@ -154,6 +165,7 @@ class App:
         self.marks = 0             # 這一場已標記幾個
         self.working = []          # 背景工作正在讀寫的會議資料夾
         self.poll_n = 0
+        self.pacer = pacer.Pacer() # 讓背景的轉逐字稿排隊，開會或電腦忙碌時先停住
         i18n.apply_fonts(root)
         ensure_prompt()
 
@@ -170,6 +182,11 @@ class App:
             langm.add_radiobutton(label=name, value=code, variable=self.ui_lang, command=self.change_language)
         # 不小心切到看不懂的語言也找得到，所以固定帶著英文
         setm.add_cascade(label="Language" if tr("介面語言") == "Language" else tr("介面語言") + " / Language", menu=langm)
+        setm.add_separator()
+        self.hold_meeting = tk.BooleanVar(value=self.cfg["hold_meeting"])
+        self.hold_busy = tk.BooleanVar(value=self.cfg["hold_busy"])
+        setm.add_checkbutton(label=tr("開會與錄製時，先暫停轉逐字稿"), variable=self.hold_meeting, command=self.save_config)
+        setm.add_checkbutton(label=tr("電腦忙碌時，先暫停轉逐字稿"), variable=self.hold_busy, command=self.save_config)
         menubar.add_cascade(label=tr("設定"), menu=setm)
         extensions.call("menu", self, menubar)
         helpm = tk.Menu(menubar, tearoff=0)
@@ -419,7 +436,8 @@ class App:
         self.cfg.update(system=self.sys_var.get(), mic=self.mic_var.get(), screen=self.scr_var.get(),
                         auto_transcribe=self.auto_var.get(), model=self.model_combo.get(),
                         lang=self.speech_code(), mic_name=self.mic_combo.get(),
-                        auto_meeting=self.meet_var.get(), send_frames=self.frames_var.get(), local_only=self.local_var.get())
+                        auto_meeting=self.meet_var.get(), send_frames=self.frames_var.get(), local_only=self.local_var.get(),
+                        hold_meeting=self.hold_meeting.get(), hold_busy=self.hold_busy.get())
         cfg = dict(self.cfg, output_dir=portable_path(self.cfg["output_dir"]))
         CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -541,6 +559,7 @@ class App:
     def start_record(self, auto_name=None):
         typed = self.name_var.get()
         folder = None
+        self.pace(starting=True)       # 先停住轉逐字稿，再開啟錄音裝置
         try:
             folder = session.create_folder(self.out_dir(), session.clean_name(typed) or auto_name)
             rec = recorder.Recorder(folder, system=self.sys_var.get(), mic=self.mic_var.get(),
@@ -574,6 +593,8 @@ class App:
             note = "" if self.hotkey.ok else tr("。快速鍵 {label} 被其他程式占用，請用「標記」按鈕", label=self.hotkey.label)
         except ValueError:
             self.hotkey, note = None, tr("。快速鍵設定有誤，請到「設定」修改")
+        if self.pacer.line and self.pacer.hold:
+            note += tr("。轉到一半的逐字稿先暫停，會議結束後自動接著轉")
         self.save_config()
         self.rec_btn.config(text=tr("■  停止錄製"), bg="#37474f", activebackground="#102027")
         how = tr("偵測到 {auto_name} 會議，自動錄製中", auto_name=auto_name) if auto_name else tr("錄製中")
@@ -622,6 +643,7 @@ class App:
     def stop_record(self, reason=None):
         rec, self.rec = self.rec, None
         self.auto_rec = self.meeting_seen = False
+        self.pace()                    # 會議軟體也放開麥克風的話，馬上接著轉
         self.name_label.config(text=tr("會議名稱"))
         self.root.title(TITLE)
         self.rec_btn.config(text=tr("●  開始錄製"), bg="#c62828", activebackground="#8e0000")
@@ -785,6 +807,18 @@ class App:
             messagebox.showinfo(tr("錄製狀況"), f"{folder.name}\n\n" + ("\n".join(lines) or tr("沒有暫停或缺口的紀錄。")))
 
     # ---------- 自動偵測會議 ----------
+    def pace(self, starting=False):
+        """告訴 pacer 現在是不是在開會，由它決定背景的轉逐字稿要停還是要跑。
+        沒有在錄也要看會議軟體：中途手動停止錄製時，會議還在開，這時不可以馬上開始轉。
+        這裡出錯不可以影響錄製：停不住也照樣錄，轉逐字稿的優先權本來就比較低。"""
+        try:
+            meeting = self.hold_meeting.get() and bool(starting or self.rec or meetwatch.mic_busy_by_meeting_app())
+            before, now = self.pacer.hold, self.pacer.check(meeting, self.hold_busy.get())
+            if now != before and self.pacer.pid:
+                self.status(WAITING[now] if now else tr("繼續轉逐字稿…"))
+        except Exception as e:
+            self.status(tr("偵測會議時發生錯誤：{e}", e=e))
+
     def poll_meeting(self):
         if not self.meet_var.get():
             self.detect_hits = 0
@@ -834,6 +868,7 @@ class App:
     def _process(self, folder, out, auto_transcribe):
         if auto_transcribe and out.get("video"):
             try:
+                self.pacer.wait_meeting()  # 下一場可能緊接著開始
                 self._keyframes(folder)   # 很快（只讀關鍵影格），先做
             except Exception:
                 pass
@@ -904,10 +939,9 @@ class App:
         if not media:
             raise RuntimeError(tr("這個資料夾裡沒有可轉逐字稿的音檔或影片。"))
         partial = folder / "transcript.partial.txt"  # 邊辨識邊寫，完成才改名
-        transcribe.transcribe(
-            media, partial, model_name=model or self.model_combo.get(),
-            language=self.speech_code(),
-            progress=lambda frac, msg: self.q.put(("status", msg, frac)))
+        model, language = model or self.model_combo.get(), self.speech_code()      # 排隊期間改了設定也不影響這一場
+        with self.pacer.turn(lambda why: self.q.put(("status", WAITING[why]))):
+            worker.run(self.pacer, media, partial, model, language, lambda frac, msg: self.q.put(("progress", msg, frac)))
         partial.replace(folder / "transcript.txt")
         self.q.put(("refresh", folder))
         self.q.put(("status", tr("逐字稿完成：{folder}　→ 可按「送到 Claude / ChatGPT」", folder=folder.name), 1.0))
@@ -1109,11 +1143,15 @@ class App:
                 self.poll_meeting()
             except Exception as e:
                 self.status(tr("偵測會議時發生錯誤：{e}", e=e))
+            self.pace()
         try:
             while True:
                 msg = self.q.get_nowait()
                 if msg[0] == "status":
                     self.status(msg[1], msg[2] if len(msg) > 2 else None)
+                elif msg[0] == "progress":
+                    if not self.pacer.hold:      # 停住之前送出的最後幾則會晚到，不可以蓋掉「先暫停」，看起來像還在轉
+                        self.status(msg[1], msg[2])
                 elif msg[0] == "refresh":
                     self.refresh_list(select=msg[1])
                 elif msg[0] == "error":

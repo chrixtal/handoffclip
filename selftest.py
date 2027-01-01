@@ -22,10 +22,11 @@ import keyframes
 import markers
 import model_ui
 import notes
+import pacer
 import recorder
 import session
 import speech_models
-import transcribe
+import worker
 
 
 def run(app, out_file, only=()):
@@ -62,7 +63,9 @@ def _media(app, d, say):
     time.sleep(3)
     res = r.stop()
     say(f"record ok: {[f.name for f in d.iterdir()]}")
-    transcribe.transcribe(res["audio"], d / "t.txt", model_name="base")
+    p = pacer.Pacer()
+    with p.turn(lambda why: None):
+        worker.run(p, res["audio"], d / "t.txt", "base", "zh-Hant", lambda frac, msg: None)
     say("transcribe ok")
     sheets, _ = keyframes.extract(d / "video.mp4", d)
     say(f"keyframes ok: {len(sheets)} sheet(s)")

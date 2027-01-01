@@ -221,9 +221,9 @@ def _fit_features(model):
     return model
 
 
-def transcribe(media_path, out_path, model_name="small", language="zh-Hant", progress=None):
+def transcribe(media_path, out_path, model_name="small", language="zh-Hant", progress=None, clock=time.monotonic):
     """把音檔 / 影片轉成帶時間戳的逐字稿文字檔。language 是語言檔代碼或 "auto"。progress(0~1 或 None, 訊息)。
-    完成後記下這次的速度，供下次預估時間。"""
+    完成後記下這次的速度，供下次預估時間。clock 用來計時，中途會被暫停時由呼叫端換成不含暫停的時鐘。"""
     global _model, _model_key
     say = progress or (lambda frac, msg: None)
 
@@ -245,7 +245,7 @@ def transcribe(media_path, out_path, model_name="small", language="zh-Hant", pro
     pick = options.get(language)
     lang = pick["language"] if pick else None if language == "auto" else language
     convert = _converter(pick.get("convert")) if pick else None
-    started = time.monotonic()
+    started = clock()
     say(0.0, tr("轉逐字稿中… 0%（音訊長度 {time}）", time=_fmt(total)))
 
     with open(out_path, "w", encoding="utf-8") as out:
@@ -266,14 +266,13 @@ def transcribe(media_path, out_path, model_name="small", language="zh-Hant", pro
                     if text:
                         out.write(f"[{_fmt(offset + at)}] {convert(text) if convert else text}\n")
                 out.flush()
-                _report(say, offset + seg.end, total, started)
-            _report(say, b / SR, total, started)
-    speech_models.learn(model_name, total, time.monotonic() - started)
+                _report(say, offset + seg.end, total, clock() - started)
+            _report(say, b / SR, total, clock() - started)
+    speech_models.learn(model_name, total, clock() - started)
     return out_path
 
 
-def _report(say, pos, total, started):
+def _report(say, pos, total, elapsed):
     frac = min(pos / total, 1.0) if total else 1.0
-    elapsed = time.monotonic() - started
     eta = tr("，預估還要 {time}", time=_fmt(elapsed / frac - elapsed)) if frac > 0.02 else ""
     say(frac, tr("轉逐字稿中… {frac:.0f}%（{time} / {time2}{eta}）", frac=frac * 100, time=_fmt(pos), time2=_fmt(total), eta=eta))

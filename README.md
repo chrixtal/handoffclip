@@ -110,6 +110,7 @@ dist\HandoffClip\HandoffClip.exe --selftest 結果.txt
 | `recorder.py`、`finalize.py` | 錄製（WASAPI loopback＋麥克風＋ffmpeg 錄螢幕）；合成成品與中斷復原 |
 | `session.py`、`markers.py` | 會議資料夾與 `meeting.json`；標記 |
 | `transcribe.py`、`keyframes.py` | 本機語音辨識；關鍵畫面 |
+| `worker.py`、`pacer.py` | 在獨立行程轉逐字稿；排隊，開會或電腦忙碌時暫停 |
 | `speech_models.py`、`model_ui.py` | 語音模型清單、預估時間、自訂模型；選擇模型的視窗 |
 | `editor.py`、`marker_ui.py` | 檢視 / 剪輯視窗；標記清單 |
 | `issue.py`、`issue_ui.py` | 問題單 |

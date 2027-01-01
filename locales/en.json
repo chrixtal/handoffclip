@@ -28,6 +28,9 @@
   "本版更新內容": "What's new in this version",
   "你是專業的會議記錄秘書。以下是一場會議的逐字稿（由語音辨識產生，可能有錯字或同音字，請依上下文自行修正）。\n請用繁體中文整理成會議記錄，包含：\n\n1. 會議摘要（3～5 句）\n2. 討論重點（依主題分段條列）\n3. 決議事項\n4. 待辦事項（表格：事項｜負責人｜期限；逐字稿沒提到的欄位填「未定」）\n5. 待確認 / 未解決的問題\n\n逐字稿中的 [時:分:秒] 是時間戳，重要結論請附上對應時間以便回查。不要編造逐字稿中沒有的內容。": "You are a professional meeting secretary. Below is a meeting transcript produced by speech recognition; it may contain misheard words, so correct them from context.\nWrite the meeting minutes in English, including:\n\n1. Summary (3–5 sentences)\n2. Discussion points (bulleted, grouped by topic)\n3. Decisions\n4. Action items (table: Item | Owner | Due; write \"TBD\" where the transcript does not say)\n5. Open questions / items to confirm\n\n[hh:mm:ss] in the transcript is a timestamp. Add the matching time to important conclusions so they can be checked. Do not invent anything that is not in the transcript.",
   "自動偵測": "Auto-detect",
+  "前面還有一場在轉逐字稿，這一場排隊等候中": "Another meeting is still being transcribed. This one is waiting in line",
+  "會議進行中，先暫停轉逐字稿，會議結束後自動接著轉": "Transcription is paused during the meeting and continues automatically when it ends",
+  "電腦忙碌中，先暫停轉逐字稿，空下來就自動接著轉": "Your computer is busy. Transcription is paused and continues automatically when it frees up",
   "錄音": "Recordings",
   "（隨身版）": " (Portable)",
   "複製「提示詞＋逐字稿」並開啟 {}，在輸入框按 Ctrl+V 貼上即可。\n有關鍵畫面時會同時開啟圖片資料夾，把圖片拖進對話框一起送出。": "Copies \"prompt + transcript\" and opens {}. Press Ctrl+V in the message box to paste.\nIf there are key frames, their folder opens too, so you can drag the images into the chat.",
@@ -51,6 +54,7 @@
   "會議使用的語言，和介面語言無關。中英夾雜選中文即可。": "Language spoken in the meeting. This is separate from the interface language.",
   "錄完自動轉逐字稿時用的語音模型。越準的模型通常越慢，\n按「比較…」可以看品質與預估時間。第一次使用某個模型時會自動下載。": "Speech model used for automatic transcription. More accurate models are usually slower.\nClick \"Compare…\" to see quality and estimated time. A model is downloaded the first time you use it.",
   "所有會議。[影片] = 有錄螢幕，[逐字稿] = 已轉好逐字稿，[關鍵畫面] = 已擷取畫面，\n[可復原] = 沒有正常結束的錄製，按右鍵「復原錄製」救回，[有缺口] = 錄製中有一段沒錄到。\n雙擊開啟「檢視 / 剪輯」，按 F2 或右鍵可重新命名。": "All meetings. [Video] = screen recorded, [Transcript] = transcribed, [Key frames] = frames captured,\n[Recoverable] = did not end normally; right-click and choose \"Recover recording\". [Gap] = part of the meeting was not recorded.\nDouble-click to open \"View / Trim\". Press F2 or right-click to rename.",
+  "。轉到一半的逐字稿先暫停，會議結束後自動接著轉": ". The transcription in progress is paused and continues after the meeting",
   "偵測到 {auto_name} 會議，自動錄製中": "{auto_name} meeting detected, recording automatically",
   "錄製中": "Recording",
   "檢查中，請對麥克風說幾句話…": "Checking. Please say a few words into the microphone…",
@@ -61,6 +65,8 @@
   "複製 {src} 中…": "Copying {src}…",
   "要解除安裝「{APP_NAME}」嗎？\n\n錄音檔、逐字稿和設定會保留，不會刪除。": "Uninstall \"{APP_NAME}\"?\n\nYour recordings, transcripts and settings will be kept.",
   "標記設定（前後秒數、快速鍵）…": "Marker settings (length, hotkey)…",
+  "開會與錄製時，先暫停轉逐字稿": "Pause transcription during meetings and recording",
+  "電腦忙碌時，先暫停轉逐字稿": "Pause transcription when the computer is busy",
   "設定": "Settings",
   "使用說明與原始碼（GitHub）": "Documentation and source code (GitHub)",
   "說明": "Help",
@@ -160,6 +166,7 @@
   "這場會議正在錄製中，停止錄製後再整理會議紀錄。": "This meeting is still being recorded. Compile the notes after it stops.",
   "已連續 {SILENCE_ASK} 分鐘沒有聲音，提示後沒有回應，自動停止錄製": "No sound for {SILENCE_ASK} minutes and no response to the prompt; recording stopped automatically",
   "\n\n要現在復原嗎？（之後也可以在清單按右鍵「復原錄製」）": "\n\nRecover now? (You can also right-click the meeting later and choose \"Recover recording\".)",
+  "繼續轉逐字稿…": "Continuing transcription…",
   "已儲存：{folder}": "Saved: {folder}",
   "已儲存：{folder}。注意：有 {n} 段沒有錄到，按右鍵看「錄製狀況」": "Saved: {folder}. Note: {n} part(s) were not recorded. Right-click and choose \"Recording status\"",
   "關鍵畫面完成：{n} 張拼貼圖（已開啟資料夾）": "Key frames ready: {n} sheet(s) (folder opened)",
@@ -584,6 +591,7 @@
   "下載語音模型 {name}… {frac:.0f}%（{done:,.0f} / {total:,.0f} MB）": "Downloading the speech model {name}… {frac:.0f}% ({done:,.0f} / {total:,.0f} MB)",
   "下載語音模型 {name}… 已下載 {done:,.0f} MB": "Downloading the speech model {name}… {done:,.0f} MB so far",
   "交付錄": "HandoffClip",
-  "會議錄音與問題單工具": "Meeting recorder and issue reports"
+  "會議錄音與問題單工具": "Meeting recorder and issue reports",
+  "轉逐字稿的程序意外結束，請再試一次。": "Transcription stopped unexpectedly. Please try again."
  }
 }
